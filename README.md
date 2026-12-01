@@ -319,13 +319,14 @@ scripts/       database backup
 monitoring/    Prometheus and Grafana config
 inbox/         drop files here
 bot/           Telegram bot
-workers/       background tasks
+workers/       background task
+
 ```
 
 </details>
 
 ---
-
+SWAG
 ## License
 
 See [LICENSE](LICENSE).

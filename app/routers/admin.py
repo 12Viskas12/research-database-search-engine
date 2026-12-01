@@ -235,3 +235,15 @@ async def download_backup(name: str, admin=Depends(admin_user)):
     path = backup_service.valid_name(name)
     await audit_service.log(admin, "backup_downloaded", file=name)
     return FileResponse(path, filename=name, media_type="application/gzip")
+
+
+@router.get("/ip-bans")
+async def list_ip_bans():
+    return await auth_service.list_ip_bans()
+
+
+@router.delete("/ip-bans/{ip}")
+async def remove_ip_ban(ip: str, admin=Depends(admin_user)):
+    await auth_service.unban_ip(ip)
+    await audit_service.log(admin, "ip_unbanned", ip=ip)
+    return {"ok": True}

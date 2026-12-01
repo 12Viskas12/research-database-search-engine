@@ -1,20 +1,45 @@
 import os
 
-from app.parsers import base, text  # noqa: F401
-from app.parsers.base import BaseParser
-from app.parsers.csv_parser import CsvParser  # noqa: F401
-from app.parsers.docx_parser import DocxParser  # noqa: F401
-from app.parsers.html_parser import HtmlParser  # noqa: F401
-from app.parsers.json_parser import JsonParser  # noqa: F401
-from app.parsers.ods_parser import OdsParser  # noqa: F401
-from app.parsers.pdf_parser import PdfParser  # noqa: F401
-from app.parsers.sql_parser import SqlParser  # noqa: F401
+from app.parsers.csv_parser import CsvParser
+from app.parsers.docx_parser import DocxParser
+from app.parsers.html_parser import HtmlParser
+from app.parsers.json_parser import JsonParser
+from app.parsers.ods_parser import OdsParser
+from app.parsers.parquet_parser import ParquetParser
+from app.parsers.pdf_parser import PdfParser
+from app.parsers.sql_parser import SqlParser
+from app.parsers.sqlite_parser import SqliteParser
 from app.parsers.txt_parser import TxtParser
-from app.parsers.xls_parser import XlsParser  # noqa: F401
-from app.parsers.xlsx_parser import XlsxParser  # noqa: F401
-from app.parsers.xml_parser import XmlParser  # noqa: F401
+from app.parsers.xls_parser import XlsParser
+from app.parsers.xlsx_parser import XlsxParser
+from app.parsers.xml_parser import XmlParser
 
-PARSERS = BaseParser.registry
+PARSERS = {
+    ".csv": CsvParser,
+    ".tsv": CsvParser,
+    ".parquet": ParquetParser,
+    ".db": SqliteParser,
+    ".sqlite": SqliteParser,
+    ".sqlite3": SqliteParser,
+    ".xlsx": XlsxParser,
+    ".xlsm": XlsxParser,
+    ".xls": XlsParser,
+    ".ods": OdsParser,
+    ".xml": XmlParser,
+    ".json": JsonParser,
+    ".jsonl": JsonParser,
+    ".ndjson": JsonParser,
+    ".sql": SqlParser,
+    ".html": HtmlParser,
+    ".htm": HtmlParser,
+    ".docx": DocxParser,
+    ".pdf": PdfParser,
+    ".txt": TxtParser,
+    ".text": TxtParser,
+    ".log": TxtParser,
+    ".md": TxtParser,
+    ".dat": TxtParser,
+}
 
 
 def is_text(path):

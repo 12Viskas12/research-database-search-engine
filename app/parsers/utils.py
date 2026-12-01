@@ -2,6 +2,8 @@ import csv
 import io
 import re
 
+from app.parsers.text import detect_encoding
+
 DELIMITERS = ",;\t|"
 KEY_VALUE = re.compile(r"^\s*([^:=\n]{1,40}?)\s*[:=]\s*(.+?)\s*$")
 
@@ -26,3 +28,6 @@ def scalar(value):
     if isinstance(value, bool):
         return "true" if value else "false"
     return value
+
+
+__all__ = ["DELIMITERS", "KEY_VALUE", "detect_delimiter", "detect_encoding", "scalar"]

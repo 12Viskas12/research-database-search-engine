@@ -25,8 +25,8 @@ RANKS = (
     (1000, "sherlock"),
 )
 WINDOW = 600
-MAX_FAILS = 8
-MAX_IP_FAILS = 40
+MAX_FAILS = 3
+MAX_IP_FAILS = 3
 MAX_DAYS = 3650
 
 MONTH_SQL = "date_trunc('month', now() AT TIME ZONE 'UTC')::date"
@@ -232,7 +232,75 @@ def throttle_keys(ip, username):
     return f"login:fail:{ip}:{username[:64]}", f"login:ip:{ip}"
 
 
+def ban_key(ip):
+    return f"ban:ip:{ip}"
+
+
+async def is_ip_banned(ip):
+    if not ip:
+        return False
+    try:
+        redis = await get_redis()
+        cached = await redis.get(ban_key(ip))
+        if cached == "1":
+            return True
+        if cached == "0":
+            return False
+    except Exception:
+        redis = None
+    pool = database.get_pool()
+    if pool is None:
+        return False
+    row = await pool.fetchval("SELECT 1 FROM ip_bans WHERE ip = $1", ip)
+    banned = bool(row)
+    if redis is not None:
+        try:
+            await redis.set(ban_key(ip), "1" if banned else "0", ex=300)
+        except Exception:
+            pass
+    return banned
+
+
+async def ban_ip(ip, reason="too many failed login attempts"):
+    if not ip:
+        return
+    pool = database.get_pool()
+    if pool is not None:
+        await pool.execute(
+            "INSERT INTO ip_bans (ip, reason) VALUES ($1, $2) ON CONFLICT (ip) DO NOTHING",
+            ip,
+            reason,
+        )
+    try:
+        redis = await get_redis()
+        await redis.set(ban_key(ip), "1")
+    except Exception:
+        pass
+
+
+async def unban_ip(ip):
+    if not ip:
+        return
+    pool = database.get_pool()
+    if pool is not None:
+        await pool.execute("DELETE FROM ip_bans WHERE ip = $1", ip)
+    try:
+        redis = await get_redis()
+        await redis.delete(ban_key(ip), f"login:ip:{ip}")
+    except Exception:
+        pass
+
+
+async def list_ip_bans():
+    rows = await database.get_pool().fetch(
+        "SELECT ip, reason, banned_at FROM ip_bans ORDER BY banned_at DESC LIMIT 200"
+    )
+    return [dict(r) for r in rows]
+
+
 async def throttled(ip, username):
+    if await is_ip_banned(ip):
+        return True
     try:
         redis = await get_redis()
         by_user, by_ip = await redis.mget(*throttle_keys(ip, username))
@@ -242,21 +310,27 @@ async def throttled(ip, username):
 
 
 async def record_fail(ip, username):
+    count = 0
     try:
         redis = await get_redis()
         pipe = redis.pipeline()
         for key in throttle_keys(ip, username):
             pipe.incr(key)
             pipe.expire(key, WINDOW)
-        await pipe.execute()
+        res = await pipe.execute()
+        count = max(int(res[0] or 0), int(res[2] or 0))
     except Exception:
         pass
+    if count >= MAX_IP_FAILS:
+        await ban_ip(ip)
+        return True
+    return False
 
 
 async def clear_fails(ip, username):
     try:
         redis = await get_redis()
-        await redis.delete(throttle_keys(ip, username)[0])
+        await redis.delete(*throttle_keys(ip, username))
     except Exception:
         pass
 
@@ -304,15 +378,20 @@ async def register(token, username, password):
 
 async def login(username, password, ip):
     name = (username or "").strip().lower()
+    if await is_ip_banned(ip):
+        raise AuthError("Your IP is banned", 403)
     if await throttled(ip, name):
-        raise AuthError("Too many attempts, wait a few minutes", 429)
+        await ban_ip(ip)
+        raise AuthError("Your IP is banned", 403)
     pool = database.get_pool()
     row = await pool.fetchrow(USER_BY_NAME, (username or "").strip())
     ok = await asyncio.to_thread(
         check_password, password or "", row["pass_hash"] if row else DUMMY_HASH
     )
     if not row or not ok:
-        await record_fail(ip, name)
+        banned = await record_fail(ip, name)
+        if banned:
+            raise AuthError("Too many failed login attempts. Your IP is banned", 403)
         raise AuthError("Wrong username or password", 401)
     if row["blocked"]:
         raise AuthError("Account is blocked", 403)

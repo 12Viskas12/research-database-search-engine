@@ -67,15 +67,27 @@ def _read_csv(path: Path, config: CleanerConfig) -> pd.DataFrame:
 
 def clean_text(value, config: CleanerConfig | None = None):
     config = config or CleanerConfig()
-    if value is None or (isinstance(value, float) and pd.isna(value)):
+    if value is None:
         return None
-    text = str(value)
-    text = html.unescape(text)
-    if config.strip_html:
+    if isinstance(value, str):
+        text = value
+    elif isinstance(value, float) and pd.isna(value):
+        return None
+    else:
+        text = str(value)
+    if not text or not text.strip():
+        return None
+    if "&" in text:
+        text = html.unescape(text)
+    if config.strip_html and "<" in text:
         text = _TAG_RE.sub(" ", text)
-    text = unicodedata.normalize("NFKC", text)
-    text = _CONTROL_RE.sub("", text)
-    text = _WS_RE.sub(" ", text).strip()
+    if not text.isascii():
+        text = unicodedata.normalize("NFKC", text)
+    if not text.isprintable():
+        text = _CONTROL_RE.sub("", text)
+    text = " ".join(text.split())
+    if not text:
+        return None
     if config.lowercase_values:
         text = text.lower()
     if text.lower() in config.null_values:
@@ -132,6 +144,64 @@ def clean_dataframe(df: pd.DataFrame, config: CleanerConfig | None = None) -> pd
         stats["rows_in"], len(df), stats["cols_in"], df.shape[1],
     )
     return df
+
+
+def clean_rows(rows, config: CleanerConfig | None = None) -> list[dict[str, str]]:
+    """Fast row-wise cleaner for streaming ingestion without DataFrame overhead."""
+    config = config or CleanerConfig()
+    if not rows:
+        return []
+
+    col_map: dict[object, str] = {}
+    used_names: dict[str, int] = {}
+    col_counts: dict[str, int] = {}
+    cleaned: list[dict[str, str]] = []
+    seen_rows: set[tuple] | None = set() if config.drop_duplicates else None
+
+    for raw in rows:
+        if not isinstance(raw, dict):
+            continue
+        out: dict[str, str] = {}
+        for k, v in raw.items():
+            norm_k = col_map.get(k)
+            if norm_k is None:
+                base = normalize_column_name(k) if config.normalize_columns else str(k)
+                if base in used_names:
+                    used_names[base] += 1
+                    norm_k = f"{base}_{used_names[base]}"
+                else:
+                    used_names[base] = 0
+                    norm_k = base
+                col_map[k] = norm_k
+            val = clean_text(v, config)
+            if val is not None:
+                out[norm_k] = val
+        if not out:
+            continue
+        if seen_rows is not None:
+            sig = tuple(sorted(out.items()))
+            if sig in seen_rows:
+                continue
+            seen_rows.add(sig)
+        for nk in out:
+            col_counts[nk] = col_counts.get(nk, 0) + 1
+        cleaned.append(out)
+
+    total = len(cleaned)
+    if not total:
+        return []
+    drop_cols = {
+        k for k, cnt in col_counts.items()
+        if (total - cnt) / total > config.max_empty_ratio
+    }
+    if drop_cols:
+        result = []
+        for row in cleaned:
+            trimmed = {k: v for k, v in row.items() if k not in drop_cols}
+            if trimmed:
+                result.append(trimmed)
+        return result
+    return cleaned
 
 
 def write_file(df: pd.DataFrame, path: str | Path) -> Path:
