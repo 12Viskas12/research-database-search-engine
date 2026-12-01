@@ -19,7 +19,9 @@ jobs:
       - name: Compile
         run: python -m compileall -q app bot workers
       - name: Check frontend script
-        run: node --check app/static/app.js
+        run: |
+          node --check app/static/app.js
+          node --check app/static/i18n.js
       - name: Validate compose file
         run: docker compose config -q
       - name: Build images
