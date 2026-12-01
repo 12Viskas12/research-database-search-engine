@@ -9,6 +9,20 @@
 		output discard
 	}
 
+	# Block common vulnerability scanners, dotfiles, and non-Python probes
+	@blocked {
+		path /.env* /.git* /.svn* /.hg* /.htaccess* /.htpasswd* /.DS_Store
+		path /wp-admin* /wp-login* /wp-content* /wp-includes* /xmlrpc.php
+		path /phpmyadmin* /pma* /adminer* /cgi-bin* /actuator* /vendor/phpunit*
+		path *.php *.asp *.aspx *.jsp *.cgi *.bak *.sql *.tar.gz
+	}
+	respond @blocked 404
+
+	@bad_methods {
+		method TRACE TRACK CONNECT
+	}
+	respond @bad_methods 405
+
 	header {
 		-Server
 		-X-Powered-By
@@ -17,6 +31,7 @@
 		X-Frame-Options "SAMEORIGIN"
 		Referrer-Policy "strict-origin-when-cross-origin"
 		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		X-Robots-Tag "noindex, nofollow"
 	}
 
 	reverse_proxy app:8000
