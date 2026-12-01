@@ -58,6 +58,10 @@ async def login(body: LoginBody, request: Request, response: Response):
             await audit_service.log(
                 None, "login_failed", name=body.username.strip()[:64], ip=ip
             )
+        elif e.status == 403 and "banned" in str(e).lower():
+            await audit_service.log(
+                None, "ip_banned", name=body.username.strip()[:64], ip=ip
+            )
         raise
     set_cookie(response, session)
     await audit_service.log(user, "login", ip=ip)

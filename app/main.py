@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.core import logs
@@ -34,6 +34,27 @@ async def lifespan(app):
 
 logs.setup()
 app = FastAPI(lifespan=lifespan)
+
+
+@app.middleware("http")
+async def ip_ban_guard(request: Request, call_next):
+    path = request.url.path
+    if path not in ("/health", "/metrics"):
+        ip = request.client.host if request.client else ""
+        if await auth_service.is_ip_banned(ip):
+            if path.startswith("/api/"):
+                return JSONResponse({"detail": "Your IP is banned"}, status_code=403)
+            return HTMLResponse(
+                "<!doctype html><html><body style='background:#09090d;color:#e5e7eb;"
+                "font-family:sans-serif;display:grid;place-items:center;height:100vh;margin:0'>"
+                "<div style='text-align:center'><h1>403 Forbidden</h1>"
+                "<p>Your IP has been banned due to too many failed login attempts.</p>"
+                "</div></body></html>",
+                status_code=403,
+            )
+    return await call_next(request)
+
+
 app.middleware("http")(logs.request_logger)
 
 

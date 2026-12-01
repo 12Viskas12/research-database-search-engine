@@ -1,27 +1,33 @@
-import duckdb
-from app.parsers.base import BaseParser
+import csv
+import io
+import re
+
+from app.parsers.text import detect_encoding
+
+DELIMITERS = ",;\t|"
+KEY_VALUE = re.compile(r"^\s*([^:=\n]{1,40}?)\s*[:=]\s*(.+?)\s*$")
 
 
-class JsonParser(BaseParser):
-    def _query(self) -> str:
-        safe_path = self.path.replace("'", "''")
-        # format='auto' сам различает JSON-массив и построчный NDJSON/JSONL
-        # maximum_object_size=104857600 (100 MB) защищает от падения на крупных вложенных объектах
-        return (
-            f"SELECT * FROM read_json_auto('{safe_path}', "
-            f"format='auto', maximum_object_size=104857600, ignore_errors=true)"
-        )
-
-    def to_postgres(self, ingestor, table_name: str, schema: str = "public"):
-        ingestor.ingest_sql_query(self._query(), table_name, schema)
-
-    def parse(self):
-        con = duckdb.connect()
+def detect_delimiter(lines):
+    lines = [x for x in lines if x.strip()][:50]
+    if len(lines) < 2:
+        return None
+    for delimiter in DELIMITERS:
         try:
-            cursor = con.execute(self._query())
-            cols = [d[0] for d in cursor.description]
-            while rows := cursor.fetchmany(10_000):
-                for r in rows:
-                    yield dict(zip(cols, r))
-        finally:
-            con.close()
+            counts = {len(r) for r in csv.reader(io.StringIO("\n".join(lines)), delimiter=delimiter)}
+        except csv.Error:
+            continue
+        if len(counts) == 1 and counts.pop() >= 2:
+            return delimiter
+    return None
+
+
+def scalar(value):
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return value
+
+
+__all__ = ["DELIMITERS", "KEY_VALUE", "detect_delimiter", "detect_encoding", "scalar"]

@@ -505,6 +505,8 @@ const ERRORS_UK = {
   "This Telegram is already linked to another account": "Цей Telegram уже прив'язано до іншого акаунта",
   "Username is already taken": "Логін уже зайнятий",
   "Too many attempts, wait a few minutes": "Забагато спроб, зачекайте кілька хвилин",
+  "Your IP is banned": "Ваш IP заблоковано",
+  "Too many failed login attempts. Your IP is banned": "Забагато невдалих спроб входу. Ваш IP заблоковано",
   "Wrong username or password": "Невірний логін або пароль",
   "Account is blocked": "Акаунт заблоковано",
   "Unknown role": "Невідома роль",

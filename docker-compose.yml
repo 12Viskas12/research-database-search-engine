@@ -9,6 +9,28 @@ services:
     image: postgres:16
     restart: unless-stopped
     logging: *logging
+    command:
+      - postgres
+      - -c
+      - shared_buffers=2GB
+      - -c
+      - effective_cache_size=6GB
+      - -c
+      - maintenance_work_mem=512MB
+      - -c
+      - work_mem=32MB
+      - -c
+      - wal_buffers=64MB
+      - -c
+      - min_wal_size=1GB
+      - -c
+      - max_wal_size=8GB
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - gin_pending_list_limit=64MB
+      - -c
+      - synchronous_commit=off
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres

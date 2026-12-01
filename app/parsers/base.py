@@ -1,10 +1,28 @@
+import os
+
+
 class BaseParser:
     def __init__(self, path: str):
         self.path = path
+        self.size = max(1, os.path.getsize(path)) if path and os.path.exists(path) else 1
+        self.consumed = 0
+        self.fraction = 0.0
+
+    @property
+    def progress(self):
+        if self.fraction:
+            return min(1.0, self.fraction)
+        return min(1.0, self.consumed / self.size)
 
     def parse(self):
         """Медленный режим обратной совместимости (построчный yield dict)."""
         raise NotImplementedError
+
+    def rows(self):
+        return self.parse()
+
+    def __iter__(self):
+        return iter(self.rows())
 
     def to_postgres(self, ingestor, table_name: str, schema: str = "public"):
         """Быстрый режим заливки в БД. Переопределяется в DuckDB-парсерах."""
