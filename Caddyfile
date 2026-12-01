@@ -14,6 +14,7 @@
 		path /.env* /.git* /.svn* /.hg* /.htaccess* /.htpasswd* /.DS_Store
 		path /wp-admin* /wp-login* /wp-content* /wp-includes* /xmlrpc.php
 		path /phpmyadmin* /pma* /adminer* /cgi-bin* /actuator* /vendor/phpunit*
+		path /metrics /docs /redoc /openapi.json
 		path *.php *.asp *.aspx *.jsp *.cgi *.bak *.sql *.tar.gz
 	}
 	respond @blocked 404
