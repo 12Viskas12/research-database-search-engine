@@ -43,12 +43,18 @@ async def write(conn, counter, query):
         await conn.execute(query, chunk, [counter[w] for w in chunk])
 
 
-async def add_texts(texts):
-    counter = await asyncio.to_thread(count_texts, texts)
+async def write_counts(counter):
     if not counter:
         return
     async with database.get_pool().acquire() as conn:
         await write(conn, counter, UPSERT)
+
+
+async def add_texts(texts):
+    counter = await asyncio.to_thread(count_texts, texts)
+    if not counter:
+        return
+    await write_counts(counter)
 
 
 async def needs_rebuild():

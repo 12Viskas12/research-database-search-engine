@@ -181,9 +181,18 @@ WHERE id = (SELECT min(id) FROM users WHERE role = 'admin')
 AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'creator');
 """
 
+IP_BANS = """
+CREATE TABLE IF NOT EXISTS ip_bans (
+    ip TEXT PRIMARY KEY,
+    reason TEXT NOT NULL DEFAULT 'too many failed login attempts',
+    banned_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+"""
+
 MIGRATIONS = [
     (1, "baseline", SCHEMA),
     (2, "hash, blocking, stats", FEATURES),
     (3, "hidden records, missed queries, request language", MORE),
     (4, "creator role", CREATOR),
+    (5, "ip bans", IP_BANS),
 ]

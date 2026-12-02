@@ -31,7 +31,7 @@ def set_cookie(response, session):
         max_age=settings.session_days * 86400,
         httponly=True,
         samesite="lax",
-        secure=settings.cookie_secure,
+        secure=settings.cookie_secure or settings.site_url.startswith("https://"),
         path="/",
     )
 
@@ -57,6 +57,10 @@ async def login(body: LoginBody, request: Request, response: Response):
         if e.status == 401:
             await audit_service.log(
                 None, "login_failed", name=body.username.strip()[:64], ip=ip
+            )
+        elif e.status == 403 and "banned" in str(e).lower():
+            await audit_service.log(
+                None, "ip_banned", name=body.username.strip()[:64], ip=ip
             )
         raise
     set_cookie(response, session)

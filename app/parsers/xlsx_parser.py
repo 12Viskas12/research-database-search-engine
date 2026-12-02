@@ -1,5 +1,6 @@
 import duckdb
 from app.parsers.base import BaseParser
+from app.parsers.utils import quote_ident
 
 
 class XlsxParser(BaseParser):
@@ -9,11 +10,13 @@ class XlsxParser(BaseParser):
 
     def to_postgres(self, ingestor, table_name: str, schema: str = "public"):
         con = ingestor._connect()
+        q_schema = quote_ident(schema)
+        q_table = quote_ident(table_name)
         try:
             con.execute("INSTALL excel; LOAD excel;")
             q = self._duck_query()
-            con.execute(f'CREATE TABLE IF NOT EXISTS pg_db.{schema}."{table_name}" AS SELECT * FROM ({q}) LIMIT 0;')
-            con.execute(f'INSERT INTO pg_db.{schema}."{table_name}" {q};')
+            con.execute(f"CREATE TABLE IF NOT EXISTS pg_db.{q_schema}.{q_table} AS SELECT * FROM ({q}) LIMIT 0;")
+            con.execute(f"INSERT INTO pg_db.{q_schema}.{q_table} {q};")
         except Exception:
             # Fallback на потоковый openpyxl через BaseParser.to_postgres
             super().to_postgres(ingestor, table_name, schema)

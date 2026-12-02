@@ -1,0 +1,10 @@
+[Unit]
+Description=Poll origin/main every minute for research-database-search-engine
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+Unit=research-deploy.service
+
+[Install]
+WantedBy=timers.target

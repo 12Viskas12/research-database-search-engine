@@ -1,40 +1,33 @@
 import asyncio
+from collections import Counter
+import io
+import json
 import os
 import time
 from itertools import islice
 
-import pandas as pd
-
 from app.core.config import settings
 from app.db import database
 from app.services import normalize, vocab_service
-from app.services.cleaner import clean_dataframe
+from app.services.cleaner import clean_rows
 
-BATCH = 5000
+BATCH = 25000
 CHUNK_ROWS = 50000
 SEEN_CAP = 2_000_000
 BYTES_PER_ROW = 60
 MIN_PER_WORKER = 25000
 RECHECK = 2
-INSERT = (
-    "INSERT INTO records (file_id, data, search_text) "
-    "SELECT $1::int, d::jsonb, s FROM unnest($2::text[], $3::text[]) AS t(d, s)"
-)
+VOCAB_FLUSH_WORDS = 150_000
 
 
 def _build(file_id, rows):
-    df = clean_dataframe(pd.DataFrame(list(rows)))
+    cleaned = clean_rows(rows)
     records = []
-    for row in df.to_dict("records"):
-        data = {k: v for k, v in row.items() if isinstance(v, str)}
-        if data:
-            text = " ".join([*data.values(), normalize.index_extra(data.values())])
-            records.append((file_id, data, text.strip()))
+    for data in cleaned:
+        extra = normalize.index_extra(data.values())
+        text = " ".join((*data.values(), extra)).strip() if extra else " ".join(data.values())
+        records.append((file_id, data, text))
     return records
-
-
-def _serialize(records):
-    return [(database._dump(data), text) for _, data, text in records]
 
 
 class Progress:
@@ -122,14 +115,45 @@ class Governor:
         return self.value
 
 
-async def _insert_batch(file_id, part):
+def _serialize_batch(part):
+    """Serialize data dict → JSON string for COPY (asyncpg COPY binary has no jsonb encoder)."""
+    return [
+        (file_id, json.dumps(data, default=str, ensure_ascii=False), search_text)
+        for file_id, data, search_text in part
+    ]
+
+
+async def _insert_batch(part):
+    rows = await asyncio.to_thread(_serialize_batch, part)
+    # Build tab-separated text for COPY FROM STDIN (text format).
+    # asyncpg copy_records_to_table uses BINARY protocol which has no jsonb encoder;
+    # copy_to_table with format="text" lets Postgres parse the JSON string as jsonb itself.
+    # Note: source must be a file-like object (io.BytesIO), not bare bytes (which asyncpg treats as a file path).
+
+    def _make_copy_data(rows):
+        buf = io.BytesIO()
+        for file_id, data_json, search_text in rows:
+            # Escape backslash/tab/newline for PostgreSQL COPY text format
+            data_esc = data_json.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+            text_esc = search_text.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+            buf.write(f"{file_id}\t{data_esc}\t{text_esc}\n".encode("utf-8"))
+        buf.seek(0)
+        return buf
+
+    copy_data = await asyncio.to_thread(_make_copy_data, rows)
     async with database.get_pool().acquire() as conn:
         async with conn.transaction():
             await conn.execute("SET LOCAL synchronous_commit = off")
-            await conn.execute(INSERT, file_id, [r[0] for r in part], [r[1] for r in part])
+            await conn.copy_to_table(
+                "records",
+                source=copy_data,
+                columns=("file_id", "data", "search_text"),
+                format="text",
+                schema_name="public",
+            )
 
 
-async def _worker(index, file_id, source, progress, governor, counter):
+async def _worker(index, file_id, source, progress, governor, counter, vocab_buf, vocab_lock):
     while not source.finished:
         if index >= await governor.allowed():
             await asyncio.sleep(0.5)
@@ -137,11 +161,20 @@ async def _worker(index, file_id, source, progress, governor, counter):
         chunk = await source.next()
         if chunk is None:
             return
-        payload = await asyncio.to_thread(_serialize, chunk)
-        for i in range(0, len(payload), BATCH):
-            await _insert_batch(file_id, payload[i : i + BATCH])
+        for i in range(0, len(chunk), BATCH):
+            await _insert_batch(chunk[i : i + BATCH])
         counter[0] += len(chunk)
-        await vocab_service.add_texts([r[2] for r in chunk])
+        local_counts = await asyncio.to_thread(
+            vocab_service.count_texts, [r[2] for r in chunk]
+        )
+        flush_counts = None
+        async with vocab_lock:
+            vocab_buf.update(local_counts)
+            if len(vocab_buf) >= VOCAB_FLUSH_WORDS:
+                flush_counts = vocab_buf.copy()
+                vocab_buf.clear()
+        if flush_counts:
+            await vocab_service.write_counts(flush_counts)
         await progress.set(source.fraction)
 
 
@@ -149,17 +182,23 @@ async def ingest(file_id, parser):
     pool = database.get_pool()
     await pool.execute("DELETE FROM records WHERE file_id = $1", file_id)
     source = Source(file_id, parser)
-    cap = max(1, getattr(settings, "ingest_workers_max", 8))
+    cap = min(4, max(1, getattr(settings, "ingest_workers_max", 8)))
     size = getattr(parser, "size", 0)
     governor = Governor(max(1, size // BYTES_PER_ROW) if size else CHUNK_ROWS, cap)
     progress = Progress(file_id)
     counter = [0]
+    vocab_buf = Counter()
+    vocab_lock = asyncio.Lock()
     tasks = [
-        asyncio.create_task(_worker(i, file_id, source, progress, governor, counter))
+        asyncio.create_task(
+            _worker(i, file_id, source, progress, governor, counter, vocab_buf, vocab_lock)
+        )
         for i in range(cap)
     ]
     try:
         await asyncio.gather(*tasks)
+        if vocab_buf:
+            await vocab_service.write_counts(vocab_buf)
     except BaseException:
         source.finished = True
         for task in tasks:

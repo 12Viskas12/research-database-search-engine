@@ -40,3 +40,18 @@ PARSERS = {
     ".md": TxtParser,
     ".dat": TxtParser,
 }
+
+
+def is_text(path):
+    with open(path, "rb") as f:
+        head = f.read(8192)
+    return b"\x00" not in head or head.startswith((b"\xff\xfe", b"\xfe\xff"))
+
+
+def get_parser(path):
+    ext = os.path.splitext(path)[1].lower()
+    if ext in PARSERS:
+        return PARSERS[ext](path)
+    if is_text(path):
+        return TxtParser(path)
+    raise ValueError(f"Unsupported file type: {ext or 'unknown'}")

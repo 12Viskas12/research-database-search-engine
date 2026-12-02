@@ -1,21 +1,27 @@
-import duckdb
-from app.parsers.base import BaseParser
+import csv
+import sys
+
+from app.parsers.text import TextParser
+from app.parsers.utils import detect_delimiter
+
+csv.field_size_limit(min(sys.maxsize, 2**31 - 1))
 
 
-class JsonParser(BaseParser):
-    def _query(self) -> str:
-        safe_path = self.path.replace("'", "''")
-        # format='auto' сам понимает как обычный JSON-массив, так и NDJSON/JSONL
-        return f"SELECT * FROM read_json_auto('{safe_path}', maximum_object_size=104857600, ignore_errors=true)"
-
-    def to_postgres(self, ingestor, table_name: str, schema: str = "public"):
-        ingestor.ingest_sql_query(self._query(), table_name, schema)
+class CsvParser(TextParser):
+    def dialect(self):
+        sample = self.sample_text()
+        try:
+            return csv.Sniffer().sniff(sample, delimiters=",;\t|")
+        except csv.Error:
+            delim = detect_delimiter(sample.splitlines())
+            if delim:
+                class DetectedDialect(csv.excel):
+                    delimiter = delim
+                return DetectedDialect
+            return csv.excel
 
     def parse(self):
-        con = duckdb.connect()
-        cursor = con.execute(self._query())
-        cols = [d[0] for d in cursor.description]
-        while rows := cursor.fetchmany(10_000):
-            for r in rows:
-                yield dict(zip(cols, r))
-        con.close()
+        dialect = self.dialect()
+        with self.open_text() as stream:
+            for row in csv.DictReader(stream, dialect=dialect):
+                yield row

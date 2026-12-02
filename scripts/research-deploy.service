@@ -1,0 +1,12 @@
+[Unit]
+Description=Auto-deploy research-database-search-engine from origin/main
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=justin
+WorkingDirectory=/home/justin/sub_admins/research-database-search-engine
+ExecStart=/home/justin/sub_admins/research-database-search-engine/scripts/deploy.sh
+StandardOutput=journal
+StandardError=journal
