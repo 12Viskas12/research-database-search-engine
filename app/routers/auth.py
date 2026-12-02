@@ -31,7 +31,7 @@ def set_cookie(response, session):
         max_age=settings.session_days * 86400,
         httponly=True,
         samesite="lax",
-        secure=settings.cookie_secure,
+        secure=settings.cookie_secure or settings.site_url.startswith("https://"),
         path="/",
     )
 

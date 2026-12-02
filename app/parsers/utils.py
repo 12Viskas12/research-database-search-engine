@@ -30,4 +30,8 @@ def scalar(value):
     return value
 
 
-__all__ = ["DELIMITERS", "KEY_VALUE", "detect_delimiter", "detect_encoding", "scalar"]
+def quote_ident(name):
+    return '"' + str(name).replace('"', '""') + '"'
+
+
+__all__ = ["DELIMITERS", "KEY_VALUE", "detect_delimiter", "detect_encoding", "quote_ident", "scalar"]

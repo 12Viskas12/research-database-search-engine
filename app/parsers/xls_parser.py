@@ -1,16 +1,18 @@
-import duckdb
 from app.parsers.base import BaseParser
+from app.parsers.utils import quote_ident
 
 
 class XlsParser(BaseParser):
     def to_postgres(self, ingestor, table_name: str, schema: str = "public"):
         con = ingestor._connect()
         safe_path = self.path.replace("'", "''")
+        q_schema = quote_ident(schema)
+        q_table = quote_ident(table_name)
         try:
             con.execute("INSTALL spatial; LOAD spatial;")
             q = f"SELECT * FROM st_read('{safe_path}')"
-            con.execute(f'CREATE TABLE IF NOT EXISTS pg_db.{schema}."{table_name}" AS SELECT * FROM ({q}) LIMIT 0;')
-            con.execute(f'INSERT INTO pg_db.{schema}."{table_name}" {q};')
+            con.execute(f"CREATE TABLE IF NOT EXISTS pg_db.{q_schema}.{q_table} AS SELECT * FROM ({q}) LIMIT 0;")
+            con.execute(f"INSERT INTO pg_db.{q_schema}.{q_table} {q};")
         except Exception:
             super().to_postgres(ingestor, table_name, schema)
         finally:

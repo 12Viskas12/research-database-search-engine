@@ -1,4 +1,3 @@
-import os
 import duckdb
 
 
@@ -19,15 +18,19 @@ class DuckIngestor:
 
     def ingest_sql_query(self, select_sql: str, target_table: str, schema: str = "public"):
         """Выполняет SELECT в DuckDB и льет результат напрямую в таблицу Postgres."""
+        from app.parsers.utils import quote_ident
+
         con = self._connect()
+        q_schema = quote_ident(schema)
+        q_table = quote_ident(target_table)
         try:
             # Создаем таблицу автоматически по типам, которые определил DuckDB, и заливаем данные
             con.execute(f"""
-                CREATE TABLE IF NOT EXISTS pg_db.{schema}."{target_table}" AS 
+                CREATE TABLE IF NOT EXISTS pg_db.{q_schema}.{q_table} AS 
                 SELECT * FROM ({select_sql}) LIMIT 0;
             """)
             con.execute(f"""
-                INSERT INTO pg_db.{schema}."{target_table}"
+                INSERT INTO pg_db.{q_schema}.{q_table}
                 {select_sql};
             """)
         finally:

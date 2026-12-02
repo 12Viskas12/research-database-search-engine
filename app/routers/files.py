@@ -20,16 +20,27 @@ router = APIRouter(prefix="/api/files", dependencies=[Depends(admin_user)])
 
 @router.post("", status_code=201)
 async def upload(file: UploadFile = File(...), admin=Depends(admin_user)):
-    ext = os.path.splitext(file.filename or "")[1].lower()
+    filename = download_service.clean_name(file.filename or "upload")
+    ext = os.path.splitext(filename)[1].lower()
     if not re.fullmatch(r"\.[a-z0-9]{1,8}", ext):
         ext = ""
     os.makedirs(settings.upload_dir, exist_ok=True)
     path = os.path.join(settings.upload_dir, f"{uuid.uuid4().hex}{ext}")
     digest = hashlib.sha256()
-    async with aiofiles.open(path, "wb") as out:
-        while chunk := await file.read(1024 * 1024):
-            digest.update(chunk)
-            await out.write(chunk)
+    total_bytes = 0
+    try:
+        async with aiofiles.open(path, "wb") as out:
+            while chunk := await file.read(1024 * 1024):
+                total_bytes += len(chunk)
+                digest.update(chunk)
+                await out.write(chunk)
+    except Exception:
+        if os.path.exists(path):
+            os.remove(path)
+        raise
+    if total_bytes == 0:
+        os.remove(path)
+        raise HTTPException(400, "Empty file")
     sha = digest.hexdigest()
     duplicate = await database.find_duplicate(sha)
     if duplicate:
@@ -38,18 +49,18 @@ async def upload(file: UploadFile = File(...), admin=Depends(admin_user)):
             409, f"This file is already uploaded: {duplicate['name']} (id {duplicate['id']})"
         )
     redis = await get_redis()
-    if await asyncio.to_thread(archive_service.detect, path, file.filename or ""):
-        file_id = await intake_service.register_archive(redis, path, file.filename, sha)
-        await audit_service.log(admin, "archive_uploaded", file=file_id, name=file.filename)
+    if await asyncio.to_thread(archive_service.detect, path, filename):
+        file_id = await intake_service.register_archive(redis, path, filename, sha)
+        await audit_service.log(admin, "archive_uploaded", file=file_id, name=filename)
         return {"id": file_id, "status": "extracting"}
     try:
         get_parser(path)
     except ValueError as e:
         os.remove(path)
         raise HTTPException(400, str(e))
-    file_id = await database.create_file(file.filename, path, sha)
+    file_id = await database.create_file(filename, path, sha)
     await redis.enqueue_job("process_file", file_id)
-    await audit_service.log(admin, "file_uploaded", file=file_id, name=file.filename)
+    await audit_service.log(admin, "file_uploaded", file=file_id, name=filename)
     return {"id": file_id, "status": "pending"}
 
 

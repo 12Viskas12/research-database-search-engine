@@ -29,9 +29,13 @@ class BaseParser:
         # Fallback для Python-парсеров (PDF, DOCX, HTML): собираем чанками и льем через pyarrow -> DuckDB -> Postgres
         import pyarrow as pa
 
+        from app.parsers.utils import quote_ident
+
         batch = []
         batch_size = 50_000
         con = ingestor._connect()
+        q_schema = quote_ident(schema)
+        q_table = quote_ident(table_name)
         created = False
 
         try:
@@ -41,9 +45,9 @@ class BaseParser:
                     arrow_tbl = pa.Table.from_pylist(batch)
                     con.register("tmp_batch", arrow_tbl)
                     if not created:
-                        con.execute(f'CREATE TABLE IF NOT EXISTS pg_db.{schema}."{table_name}" AS SELECT * FROM tmp_batch LIMIT 0;')
+                        con.execute(f"CREATE TABLE IF NOT EXISTS pg_db.{q_schema}.{q_table} AS SELECT * FROM tmp_batch LIMIT 0;")
                         created = True
-                    con.execute(f'INSERT INTO pg_db.{schema}."{table_name}" SELECT * FROM tmp_batch;')
+                    con.execute(f"INSERT INTO pg_db.{q_schema}.{q_table} SELECT * FROM tmp_batch;")
                     con.unregister("tmp_batch")
                     batch.clear()
 
@@ -51,8 +55,8 @@ class BaseParser:
                 arrow_tbl = pa.Table.from_pylist(batch)
                 con.register("tmp_batch", arrow_tbl)
                 if not created:
-                    con.execute(f'CREATE TABLE IF NOT EXISTS pg_db.{schema}."{table_name}" AS SELECT * FROM tmp_batch LIMIT 0;')
-                con.execute(f'INSERT INTO pg_db.{schema}."{table_name}" SELECT * FROM tmp_batch;')
+                    con.execute(f"CREATE TABLE IF NOT EXISTS pg_db.{q_schema}.{q_table} AS SELECT * FROM tmp_batch LIMIT 0;")
+                con.execute(f"INSERT INTO pg_db.{q_schema}.{q_table} SELECT * FROM tmp_batch;")
                 con.unregister("tmp_batch")
         finally:
             con.close()
