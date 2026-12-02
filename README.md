@@ -132,7 +132,7 @@ Pick a file in the dropdown to search inside it only. Matches are highlighted, i
 | Documents | `pdf` `docx` `html` `htm` |
 | Text | `txt` `log` `md` `dat` and any other text file |
 
-Archives (`zip` `7z` `tar` `tar.gz` `tgz` `tar.bz2` `tar.xz` `gz` `bz2` `xz`) are unpacked automatically, including archives inside archives, and every supported file inside is loaded as a separate file. This works for uploads, the inbox and links.
+Archives (`zip` `7z` `rar` `tar` `tar.gz` `tgz` `tar.bz2` `tar.xz` `tar.zst` `gz` `bz2` `xz` `zst` and others such as `cab` `iso` `lzh` `arj`) are unpacked automatically, including archives inside archives, and every supported file inside is loaded as a separate file. This works for uploads, the inbox and links.
 
 SQL dumps are read from `INSERT` and `COPY` statements. Encodings like cp1251 are detected automatically.
 

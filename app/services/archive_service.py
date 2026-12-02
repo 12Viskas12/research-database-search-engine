@@ -4,6 +4,7 @@ import hashlib
 import lzma
 import os
 import shutil
+import subprocess
 import tarfile
 import uuid
 import zipfile
@@ -13,8 +14,34 @@ from app.parsers.factory import PARSERS
 
 CHUNK = 1024 * 1024
 MAX_NAME = 255
+MAX_ARCHIVE_ENTRIES = int(os.getenv("MAX_ARCHIVE_ENTRIES", "5000"))
+MAX_ARCHIVE_BYTES = int(os.getenv("MAX_ARCHIVE_BYTES", str(20 * 1024**3)))
 TAR_SUFFIXES = (".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tbz", ".tar.xz", ".txz", ".tar")
 SINGLE = {".gz": gzip.open, ".bz2": bz2.open, ".xz": lzma.open}
+ZIP_SUFFIXES = (".zip", ".zipx", ".cbz", ".jar", ".war")
+TOOL_SUFFIXES = (
+    ".rar", ".cbr", ".cab", ".iso", ".lzh", ".lha", ".arj", ".ace", ".cpio", ".deb", ".rpm",
+    ".xar", ".sit", ".sitx", ".wim", ".dmg", ".img", ".z", ".zst", ".lz4", ".lz", ".tar.zst",
+    ".tzst", ".tar.lz", ".tar.z", ".tar.lz4",
+)
+MAGIC = (
+    (b"Rar!\x1a\x07", "tool"),
+    (b"MSCF", "tool"),
+    (b"\x28\xb5\x2f\xfd", "tool"),
+    (b"\x04\x22\x4d\x18", "tool"),
+    (b"\x1f\x9d", "tool"),
+    (b"7z\xbc\xaf\x27\x1c", "7z"),
+    (b"PK\x03\x04", "zip"),
+    (b"\x1f\x8b", "single"),
+    (b"BZh", "single"),
+    (b"\xfd7zXZ\x00", "single"),
+)
+TOOLS = (
+    ("unar", lambda exe, src, out: [exe, "-no-directory", "-quiet", "-no-recursion", "-output-directory", out, src]),
+    ("7zz", lambda exe, src, out: [exe, "x", "-y", "-p-", f"-o{out}", src]),
+    ("7z", lambda exe, src, out: [exe, "x", "-y", "-p-", f"-o{out}", src]),
+    ("bsdtar", lambda exe, src, out: [exe, "-xf", src, "-C", out]),
+)
 
 
 class ArchiveError(Exception):
@@ -23,14 +50,28 @@ class ArchiveError(Exception):
 
 def kind_of(name):
     name = (name or "").lower()
-    if name.endswith(".zip"):
+    if name.endswith(ZIP_SUFFIXES):
         return "zip"
     if name.endswith(".7z"):
         return "7z"
     if name.endswith(TAR_SUFFIXES):
         return "tar"
+    if name.endswith(TOOL_SUFFIXES):
+        return "tool"
     if name.endswith(tuple(SINGLE)):
         return "single"
+    return None
+
+
+def magic_of(path):
+    try:
+        with open(path, "rb") as f:
+            head = f.read(8)
+    except OSError:
+        return None
+    for prefix, kind in MAGIC:
+        if head.startswith(prefix):
+            return kind
     return None
 
 
@@ -46,13 +87,13 @@ def sniff(path):
         pass
     if tarfile.is_tarfile(path):
         return "tar"
-    return None
+    return magic_of(path)
 
 
 def detect(path, name):
     kind = kind_of(name)
     if kind in ("zip", "7z", "tar") and sniff(path) is None:
-        return None
+        return "tool" if magic_of(path) == "tool" else None
     if kind or os.path.splitext(name or "")[1].lower() in PARSERS:
         return kind
     return sniff(path)
@@ -96,9 +137,12 @@ class ZipReader(Reader):
             zf = self.stack.enter_context(zipfile.ZipFile(self.path))
         except zipfile.BadZipFile:
             raise ArchiveError("Corrupted ZIP archive")
-        for info in zf.infolist():
-            if not info.is_dir():
-                yield Entry(zip_name(info), lambda i=info: zf.open(i), bool(info.flag_bits & 1))
+        infos = [i for i in zf.infolist() if not i.is_dir()]
+        if any(i.compress_type not in (0, 8, 12, 14) for i in infos):
+            yield from ToolReader(self.path, self.name, self.stack).entries()
+            return
+        for info in infos:
+            yield Entry(zip_name(info), lambda i=info: zf.open(i), bool(info.flag_bits & 1))
 
 
 class TarReader(Reader):
@@ -114,7 +158,10 @@ class TarReader(Reader):
 
 class SingleReader(Reader):
     def entries(self):
-        opener = SINGLE[os.path.splitext(self.name.lower())[1]]
+        opener = SINGLE.get(os.path.splitext(self.name.lower())[1])
+        if opener is None:
+            head = open(self.path, "rb").read(6)
+            opener = bz2.open if head.startswith(b"BZh") else lzma.open if head.startswith(b"\xfd7z") else gzip.open
         name = os.path.splitext(os.path.basename(self.name))[0] or "data"
         yield Entry(name, lambda: opener(self.path, "rb"))
 
@@ -130,6 +177,18 @@ class SevenZipReader(Reader):
             with py7zr.SevenZipFile(self.path) as z:
                 if z.needs_password():
                     raise ArchiveError("The archive is password protected")
+                info_list = z.list()
+                if len(info_list) > MAX_ARCHIVE_ENTRIES:
+                    raise ArchiveError(f"Archive contains too many entries (limit {MAX_ARCHIVE_ENTRIES})")
+                total_uncompressed = 0
+                for info in info_list:
+                    norm = info.filename.replace("\\", "/")
+                    if norm.startswith("/") or ".." in norm.split("/"):
+                        raise ArchiveError("Archive contains unsafe path")
+                    if not info.is_directory:
+                        total_uncompressed += info.uncompressed or 0
+                        if total_uncompressed > MAX_ARCHIVE_BYTES:
+                            raise ArchiveError("Archive exceeds maximum extracted size")
                 z.extractall(path=tmp)
         except ArchiveError:
             raise
@@ -142,24 +201,80 @@ class SevenZipReader(Reader):
                     yield Entry(os.path.relpath(full, tmp), lambda p=full: open(p, "rb"))
 
 
-READERS = {"zip": ZipReader, "tar": TarReader, "7z": SevenZipReader, "single": SingleReader}
+class ToolReader(Reader):
+    def entries(self):
+        tmp = os.path.join(os.path.dirname(self.path), f"x{uuid.uuid4().hex}")
+        os.makedirs(tmp)
+        self.stack.callback(shutil.rmtree, tmp, True)
+        tried = False
+        error = ""
+        for tool, build in TOOLS:
+            exe = shutil.which(tool)
+            if not exe:
+                continue
+            tried = True
+            result = subprocess.run(
+                build(exe, self.path, tmp),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                errors="replace",
+            )
+            if result.returncode == 0 and any(files for _, _, files in os.walk(tmp)):
+                break
+            error = (result.stderr or result.stdout).strip().splitlines()[-1:] or [""]
+            error = error[0]
+            shutil.rmtree(tmp, True)
+            os.makedirs(tmp)
+        else:
+            if not tried:
+                raise ArchiveError("No extraction tool installed on the server")
+            if "password" in error.lower() or "encrypted" in error.lower():
+                raise ArchiveError("The archive is password protected")
+            raise ArchiveError(f"Cannot read archive: {error or 'unknown error'}")
+        root = os.path.realpath(tmp)
+        for base, _, files in os.walk(tmp):
+            for name in files:
+                full = os.path.join(base, name)
+                if os.path.islink(full) or not os.path.realpath(full).startswith(root + os.sep):
+                    continue
+                yield Entry(os.path.relpath(full, tmp), lambda p=full: open(p, "rb"))
 
 
-def write_member(entry, dest_dir, ext):
+READERS = {
+    "zip": ZipReader,
+    "tar": TarReader,
+    "7z": SevenZipReader,
+    "single": SingleReader,
+    "tool": ToolReader,
+}
+
+
+def write_member(entry, dest_dir, ext, max_bytes=MAX_ARCHIVE_BYTES):
     target = os.path.join(dest_dir, f"{uuid.uuid4().hex}{ext}")
     digest = hashlib.sha256()
+    written = 0
     try:
         with entry.opener() as src, open(target, "wb") as out:
             while chunk := src.read(CHUNK):
+                written += len(chunk)
+                if written > max_bytes:
+                    raise ArchiveError("Archive exceeds maximum extracted size")
                 digest.update(chunk)
                 out.write(chunk)
+    except ArchiveError:
+        try:
+            os.remove(target)
+        except OSError:
+            pass
+        raise
     except Exception as e:
         try:
             os.remove(target)
         except OSError:
             pass
         raise ArchiveError(f"Extraction failed: {e}")
-    return target, digest.hexdigest()
+    return target, digest.hexdigest(), written
 
 
 def extract(path, name, dest_dir, kind=None):
@@ -168,9 +283,14 @@ def extract(path, name, dest_dir, kind=None):
         raise ArchiveError("Not a supported archive")
     os.makedirs(dest_dir, exist_ok=True)
     members, skipped = [], []
+    total_bytes = 0
+    entry_count = 0
     with ExitStack() as stack:
         try:
             for entry in READERS[kind](path, name, stack).entries():
+                entry_count += 1
+                if entry_count > MAX_ARCHIVE_ENTRIES:
+                    raise ArchiveError(f"Archive contains too many entries (limit {MAX_ARCHIVE_ENTRIES})")
                 rel = safe_relpath(entry.name)[-MAX_NAME:]
                 parts = rel.split("/")
                 base = parts[-1] if rel else ""
@@ -180,10 +300,13 @@ def extract(path, name, dest_dir, kind=None):
                     skipped.append({"name": rel, "reason": "Password protected"})
                     continue
                 ext = os.path.splitext(base)[1].lower()
-                if ext not in PARSERS and kind_of(base) is None:
+                if kind != "single" and ext not in PARSERS and kind_of(base) is None:
                     skipped.append({"name": rel, "reason": "Unsupported file type"})
                     continue
-                target, sha = write_member(entry, dest_dir, ext)
+                target, sha, written = write_member(
+                    entry, dest_dir, ext, max_bytes=MAX_ARCHIVE_BYTES - total_bytes
+                )
+                total_bytes += written
                 members.append({"name": rel, "path": target, "sha256": sha})
         except Exception:
             for item in members:
