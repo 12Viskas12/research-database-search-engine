@@ -1,4 +1,3 @@
-import duckdb
 from app.parsers.base import BaseParser
 from app.parsers.utils import quote_ident
 
