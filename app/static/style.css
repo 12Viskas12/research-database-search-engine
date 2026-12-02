@@ -1102,3 +1102,101 @@ select,
 textarea {
   caret-color: var(--accent);
 }
+
+.file-tail:empty {
+  display: none;
+}
+
+.xfer {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  width: 340px;
+  max-width: calc(100% - 24px);
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  box-shadow: var(--shadow);
+  z-index: 60;
+}
+
+.xfer-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  background: var(--panel2);
+  border-bottom: 1px solid var(--border);
+}
+
+.xfer-title {
+  flex: 1;
+  font-size: 13px;
+  color: var(--accent);
+}
+
+.xfer-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  line-height: 1;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+
+.xfer-btn:hover {
+  border-color: var(--accent);
+}
+
+.xfer.folded .xfer-list {
+  display: none;
+}
+
+.xfer-list {
+  max-height: 260px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.xfer-item {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.xfer-item:last-child {
+  border-bottom: 0;
+}
+
+.xfer-name {
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.xfer-text {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.xfer-item.done .xfer-text {
+  color: var(--ok);
+}
+
+.xfer-item.error .xfer-text {
+  color: var(--danger);
+}
+
+.xfer-item.error .bar-fill {
+  background: var(--danger);
+}
+
+.xfer .bar-fill {
+  transition: width 0.25s linear;
+}

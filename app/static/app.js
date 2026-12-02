@@ -795,8 +795,9 @@ $("password-form").addEventListener("submit", async (e) => {
   }
 });
 
-function renderFile(f) {
-  const li = el("li", `file ${f.status}`);
+const fileNodes = new Map();
+
+function fileMeta(f) {
   const busy = BUSY.includes(f.status);
   let meta = t(`status_${f.status}`);
   if (busy && f.progress > 0) meta = `${meta} ${f.progress}%`;
@@ -812,46 +813,101 @@ function renderFile(f) {
       meta += ", " + t("file_packed");
     }
   }
-  const head = el("div", "file-head");
-  head.append(el("span", "file-name", f.name), el("span", "file-meta", meta));
-  const fill = el("div", "bar-fill");
-  if (busy && f.progress === 0) {
-    fill.classList.add("indeterminate");
-    fill.style.animationDelay = `-${Date.now() % 2200}ms`;
+  return meta;
+}
+
+function fileActions(f) {
+  const actions = el("div", "toolbar actions");
+  if (f.status === "done") {
+    const kind = f.packed ? "unpack" : "pack";
+    actions.append(
+      button(t(kind), "link", () => act(`/api/compress/files/${f.id}/${kind}`, { method: "POST" }, loadFiles))
+    );
+  } else {
+    actions.append(
+      button(t("retry"), "link", () => act(`/api/files/${f.id}/retry`, { method: "POST" }, loadFiles))
+    );
   }
-  else fill.style.width = f.status === "done" ? "100%" : `${f.progress}%`;
+  actions.append(
+    button(t("delete"), "link", () => {
+      if (!confirm(t("delete_file_q", { name: f.name }))) return;
+      act(`/api/files/${f.id}`, { method: "DELETE" }, loadFiles);
+    })
+  );
+  return actions;
+}
+
+function createFileNode(f) {
+  const li = el("li", "file");
+  const name = el("span", "file-name");
+  const meta = el("span", "file-meta");
+  const head = el("div", "file-head");
+  head.append(name, meta);
+  const fill = el("div", "bar-fill");
   const bar = el("div", "bar");
   bar.append(fill);
-  li.append(head, bar);
+  const tail = el("div", "file-tail");
+  li.append(head, bar, tail);
+  return { li, name, meta, fill, tail, state: null, error: null };
+}
 
-  if (f.status === "done" || f.status === "failed") {
-    const actions = el("div", "toolbar actions");
-    if (f.status === "done") {
-      const kind = f.packed ? "unpack" : "pack";
-      actions.append(
-        button(t(kind), "link", () => act(`/api/compress/files/${f.id}/${kind}`, { method: "POST" }, loadFiles))
-      );
-    } else {
-      actions.append(
-        button(t("retry"), "link", () => act(`/api/files/${f.id}/retry`, { method: "POST" }, loadFiles))
-      );
+function updateFileNode(node, f) {
+  const busy = BUSY.includes(f.status);
+  node.li.className = `file ${f.status}`;
+  node.name.textContent = f.name;
+  node.meta.textContent = fileMeta(f);
+  const indeterminate = busy && f.progress === 0;
+  if (indeterminate) {
+    if (!node.fill.classList.contains("indeterminate")) {
+      node.fill.classList.add("indeterminate");
+      node.fill.style.width = "";
     }
-    actions.append(
-      button(t("delete"), "link", () => {
-        if (!confirm(t("delete_file_q", { name: f.name }))) return;
-        act(`/api/files/${f.id}`, { method: "DELETE" }, loadFiles);
-      })
-    );
-    li.append(actions);
+  } else {
+    node.fill.classList.remove("indeterminate");
+    node.fill.style.width = f.status === "done" ? "100%" : `${f.progress}%`;
   }
-  if (f.error) li.append(el("div", "file-error", errorText(f.error)));
-  return li;
+  const state = f.status === "done" ? `done${f.packed ? 1 : 0}` : f.status;
+  if (node.state !== state) {
+    node.state = state;
+    const parts = [];
+    if (f.status === "done" || f.status === "failed") parts.push(fileActions(f));
+    node.actions = parts[0] || null;
+    node.tail.replaceChildren(...parts, ...(node.errorEl ? [node.errorEl] : []));
+  }
+  const error = f.error ? errorText(f.error) : "";
+  if (node.error !== error) {
+    node.error = error;
+    if (node.errorEl) node.errorEl.remove();
+    node.errorEl = error ? el("div", "file-error", error) : null;
+    if (node.errorEl) node.tail.append(node.errorEl);
+  }
+}
+
+function syncFiles(list) {
+  const box = $("files");
+  const seen = new Set();
+  list.forEach((f, index) => {
+    seen.add(f.id);
+    let node = fileNodes.get(f.id);
+    if (!node) {
+      node = createFileNode(f);
+      fileNodes.set(f.id, node);
+    }
+    updateFileNode(node, f);
+    if (box.children[index] !== node.li) box.insertBefore(node.li, box.children[index] || null);
+  });
+  for (const [id, node] of fileNodes) {
+    if (!seen.has(id)) {
+      node.li.remove();
+      fileNodes.delete(id);
+    }
+  }
 }
 
 async function loadFiles() {
   const res = await api("/api/files");
   if (!res.ok) return;
-  $("files").replaceChildren(...res.data.map(renderFile));
+  syncFiles(res.data);
   const stats = await api("/api/compress/stats");
   if (!stats.ok) return;
   const s = stats.data;
@@ -890,23 +946,197 @@ $("vocab-rebuild").addEventListener("click", () => {
   act("/api/admin/vocab/rebuild", { method: "POST" }, () => toast(t("vocab_started")));
 });
 
-$("upload-form").addEventListener("submit", async (e) => {
+const transfers = [];
+let transferTimer = null;
+let transferBusy = false;
+let panel = null;
+
+function ensurePanel() {
+  if (panel) return panel;
+  const title = el("span", "xfer-title");
+  const fold = button("", "xfer-btn", () => {
+    panel.root.classList.toggle("folded");
+    fold.textContent = panel.root.classList.contains("folded") ? "+" : "-";
+  });
+  fold.textContent = "-";
+  const close = button("x", "xfer-btn", () => {
+    if (transfers.some((x) => x.phase !== "done" && x.phase !== "error")) return;
+    transfers.length = 0;
+    panel.root.hidden = true;
+  });
+  const head = el("div", "xfer-head");
+  head.append(title, fold, close);
+  const list = el("ul", "xfer-list");
+  const root = el("div", "xfer");
+  root.append(head, list);
+  document.body.append(root);
+  panel = { root, title, list, rows: new Map() };
+  return panel;
+}
+
+function transferText(x) {
+  if (x.phase === "queued") return t("xfer_queue");
+  if (x.phase === "upload") return `${t("xfer_upload")} ${x.pct}% (${size(x.loaded)} / ${size(x.total)})`;
+  if (x.phase === "server") return x.server > 0 ? `${t("xfer_server")} ${x.server}%` : t("xfer_server");
+  if (x.phase === "done") return t("xfer_done");
+  return x.error || t("err_generic");
+}
+
+function transferValue(x) {
+  if (x.phase === "queued") return 0;
+  if (x.phase === "upload") return x.pct;
+  if (x.phase === "server") return x.server;
+  return x.phase === "done" ? 100 : 0;
+}
+
+function renderTransfers() {
+  const view = ensurePanel();
+  view.root.hidden = false;
+  const finished = transfers.filter((x) => x.phase === "done" || x.phase === "error").length;
+  view.title.textContent = finished === transfers.length
+    ? t("xfer_all", { ok: transfers.filter((x) => x.phase === "done").length, total: transfers.length })
+    : t("xfer_title", { done: finished, total: transfers.length });
+  for (const x of transfers) {
+    let row = view.rows.get(x.key);
+    if (!row) {
+      const name = el("div", "xfer-name", x.name);
+      const text = el("div", "xfer-text");
+      const fill = el("div", "bar-fill");
+      const bar = el("div", "bar");
+      bar.append(fill);
+      const li = el("li", "xfer-item");
+      li.append(name, text, bar);
+      view.list.append(li);
+      row = { li, text, fill };
+      view.rows.set(x.key, row);
+    }
+    row.li.className = `xfer-item ${x.phase}`;
+    row.text.textContent = transferText(x);
+    row.fill.classList.toggle("indeterminate", x.phase === "server" && x.server === 0);
+    if (!(x.phase === "server" && x.server === 0)) row.fill.style.width = `${transferValue(x)}%`;
+  }
+  for (const [key, row] of view.rows) {
+    if (!transfers.some((x) => x.key === key)) {
+      row.li.remove();
+      view.rows.delete(key);
+    }
+  }
+}
+
+function sendFile(file, onProgress) {
+  return new Promise((resolve) => {
+    const form = new FormData();
+    form.append("file", file);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/files");
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(e.loaded, e.total);
+    };
+    xhr.onload = () => {
+      let data = null;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        data = null;
+      }
+      resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, data });
+    };
+    xhr.onerror = () => resolve({ ok: false, status: 0, data: null });
+    xhr.send(form);
+  });
+}
+
+async function pollTransfers() {
+  const waiting = transfers.filter((x) => x.phase === "server");
+  if (!waiting.length) {
+    if (!transferBusy) {
+      clearInterval(transferTimer);
+      transferTimer = null;
+    }
+    return;
+  }
+  const res = await api("/api/files");
+  if (!res.ok) return;
+  for (const x of waiting) {
+    const f = res.data.find((item) => item.id === x.fileId);
+    if (!f) {
+      x.phase = "done";
+    } else if (f.status === "failed") {
+      x.phase = "error";
+      x.error = f.error ? errorText(f.error) : t("status_failed");
+    } else if (f.status === "done") {
+      x.phase = "done";
+    } else {
+      x.server = Math.max(x.server, f.progress || 0);
+    }
+  }
+  renderTransfers();
+  if (tab === "files") loadFiles();
+}
+
+function startTracking() {
+  if (!transferTimer) transferTimer = setInterval(pollTransfers, 1200);
+}
+
+async function runUploads() {
+  if (transferBusy) return;
+  transferBusy = true;
+  startTracking();
+  try {
+    let next;
+    while ((next = transfers.find((x) => x.phase === "queued"))) {
+      next.phase = "upload";
+      renderTransfers();
+      const res = await sendFile(next.file, (loaded, total) => {
+        next.loaded = loaded;
+        next.total = total;
+        next.pct = Math.min(100, Math.floor((loaded * 100) / total));
+        renderTransfers();
+      });
+      next.file = null;
+      if (res.status === 401 && me) {
+        me = null;
+        showAuth();
+      }
+      if (res.ok) {
+        next.phase = "server";
+        next.fileId = res.data && res.data.id;
+        next.pct = 100;
+      } else {
+        next.phase = "error";
+        next.error = detail(res);
+      }
+      renderTransfers();
+      if (tab === "files") loadFiles();
+    }
+  } finally {
+    transferBusy = false;
+  }
+}
+
+$("upload-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const input = $("file");
   const list = [...input.files];
-  let done = 0;
-  const failed = [];
-  for (const file of list) {
-    const form = new FormData();
-    form.append("file", file);
-    const res = await api("/api/files", { method: "POST", form });
-    if (res.ok) done += 1;
-    else failed.push(`${file.name}: ${detail(res)}`);
-    loadFiles();
-  }
   input.value = "";
-  const more = failed.length > 1 ? ` (+${failed.length - 1})` : "";
-  toast(failed.length ? `${failed[0]}${more}` : t("upload_done", { ok: done, total: list.length }));
+  if (!list.length) return;
+  if (!transfers.some((x) => x.phase !== "done" && x.phase !== "error")) transfers.length = 0;
+  for (const file of list) {
+    transfers.push({
+      key: `${Date.now()}-${transfers.length}`,
+      name: file.name,
+      file,
+      phase: "queued",
+      pct: 0,
+      loaded: 0,
+      total: file.size,
+      server: 0,
+      fileId: null,
+      error: "",
+    });
+  }
+  renderTransfers();
+  runUploads();
 });
 
 $("url-form").addEventListener("submit", async (e) => {
