@@ -26,8 +26,8 @@ CANDIDATES = (
     "ORDER BY id LIMIT 5"
 )
 ORPHANS = (
-    "SELECT id, status, packed, path FROM files "
-    "WHERE status IN ('processing', 'packing', 'unpacking', 'deleting', 'downloading', 'extracting')"
+    "SELECT id, status, packed, path, name FROM files "
+    "WHERE status IN ('processing', 'packing', 'unpacking', 'deleting', 'downloading', 'extracting', 'splitting')"
 )
 INTERRUPTED = "Operation interrupted by a restart, run it again"
 
@@ -72,6 +72,10 @@ async def pack_file(ctx, file_id, method="bz2"):
     await compression_service.pack_file(file_id, method)
 
 
+async def split_file(ctx, file_id):
+    await compression_service.split_file(file_id)
+
+
 async def unpack_file(ctx, file_id):
     await compression_service.unpack_file(file_id)
 
@@ -114,10 +118,17 @@ async def held(file_id):
                 await conn.fetchval(UNLOCK, INGEST_KEY, file_id)
 
 
+async def expand_and_pack(queue, file_id):
+    count = await intake_service.expand(queue, file_id)
+    config = await settings_service.autopack()
+    if count > 0 and config["enabled"] and config["days"] == 0:
+        await autopack(file_id, config["method"])
+
+
 async def expand_archive(ctx, file_id):
     async with held(file_id) as taken:
         if taken:
-            await intake_service.expand(ctx["redis"], file_id)
+            await expand_and_pack(ctx["redis"], file_id)
 
 
 async def download_file(ctx, file_id, url):
@@ -139,7 +150,7 @@ async def fetch_and_register(queue, file_id, url):
     await pool.execute("UPDATE files SET name = $2, path = $3, progress = 0 WHERE id = $1", file_id, name, path)
     if await asyncio.to_thread(archive_service.detect, path, name):
         await database.set_file_status(file_id, "extracting")
-        await intake_service.expand(queue, file_id)
+        await expand_and_pack(queue, file_id)
         return
     sha = await asyncio.to_thread(intake_service.file_hash, path)
     duplicate = await database.find_duplicate(sha)
@@ -192,8 +203,12 @@ async def recover_one(queue, row):
     file_id, status = row["id"], row["status"]
     if status == "processing":
         if row["path"] and os.path.exists(row["path"]) and queue is not None:
-            await database.set_file_status(file_id, "pending")
-            await queue.enqueue_job("process_file", file_id)
+            if await asyncio.to_thread(archive_service.detect, row["path"], row["name"]):
+                await database.set_file_status(file_id, "extracting")
+                await queue.enqueue_job("expand_archive", file_id)
+            else:
+                await database.set_file_status(file_id, "pending")
+                await queue.enqueue_job("process_file", file_id)
         else:
             await database.set_file_status(file_id, "failed", error=INTERRUPTED)
     elif status in ("downloading", "extracting"):

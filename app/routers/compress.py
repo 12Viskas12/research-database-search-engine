@@ -55,6 +55,16 @@ async def unpack(file_id: int, admin=Depends(admin_user)):
     return {"id": file_id, "status": "unpacking"}
 
 
+@router.post("/files/{file_id}/split", status_code=202)
+async def split(file_id: int, admin=Depends(admin_user)):
+    await get_ready(file_id)
+    await database.set_file_status(file_id, "splitting")
+    redis = await get_redis()
+    await redis.enqueue_job("split_file", file_id)
+    await audit_service.log(admin, "file_split", file=file_id)
+    return {"id": file_id, "status": "splitting"}
+
+
 @router.post("/merge", status_code=202)
 async def merge(body: MergeBody, admin=Depends(admin_user)):
     try:

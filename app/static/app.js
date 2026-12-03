@@ -1,6 +1,7 @@
 const $ = (id) => document.getElementById(id);
 
-const BUSY = ["processing", "packing", "unpacking", "deleting", "downloading", "extracting"];
+const BUSY = ["processing", "packing", "unpacking", "deleting", "downloading", "extracting", "splitting"];
+const selected = new Set();
 const TABS = [
   { id: "search" },
   { id: "history" },
@@ -816,12 +817,17 @@ function fileMeta(f) {
   return meta;
 }
 
-function fileActions(f) {
+function fileActions(node, f) {
   const actions = el("div", "toolbar actions");
+  const current = () => node.file;
   if (f.status === "done") {
     const kind = f.packed ? "unpack" : "pack";
     actions.append(
-      button(t(kind), "link", () => act(`/api/compress/files/${f.id}/${kind}`, { method: "POST" }, loadFiles))
+      button(t(kind), "link", () => act(`/api/compress/files/${f.id}/${kind}`, { method: "POST" }, loadFiles)),
+      button(t("split"), "link", () => {
+        if (!confirm(t("split_q", { name: current().name }))) return;
+        act(`/api/compress/files/${f.id}/split`, { method: "POST" }, loadFiles);
+      })
     );
   } else {
     actions.append(
@@ -829,12 +835,23 @@ function fileActions(f) {
     );
   }
   actions.append(
+    button(t("rename"), "link", () => {
+      const name = prompt(t("rename_q"), current().name);
+      if (name === null || !name.trim()) return;
+      act(`/api/files/${f.id}`, { method: "PATCH", json: { name: name.trim() } }, loadFiles);
+    }),
     button(t("delete"), "link", () => {
-      if (!confirm(t("delete_file_q", { name: f.name }))) return;
+      if (!confirm(t("delete_file_q", { name: current().name }))) return;
       act(`/api/files/${f.id}`, { method: "DELETE" }, loadFiles);
     })
   );
   return actions;
+}
+
+function updateMergeSelected() {
+  const btn = $("merge-selected");
+  btn.textContent = t("merge_selected", { n: selected.size });
+  btn.disabled = selected.size < 2;
 }
 
 function createFileNode(f) {
@@ -842,17 +859,29 @@ function createFileNode(f) {
   const name = el("span", "file-name");
   const meta = el("span", "file-meta");
   const head = el("div", "file-head");
-  head.append(name, meta);
+  const pick = el("input", "file-pick");
+  pick.type = "checkbox";
+  pick.addEventListener("change", () => {
+    if (pick.checked) selected.add(node.id);
+    else selected.delete(node.id);
+    updateMergeSelected();
+  });
+  head.append(pick, name, meta);
   const fill = el("div", "bar-fill");
   const bar = el("div", "bar");
   bar.append(fill);
   const tail = el("div", "file-tail");
   li.append(head, bar, tail);
-  return { li, name, meta, fill, tail, state: null, error: null };
+  const node = { li, name, meta, fill, tail, pick, id: f.id, file: f, state: null, error: null };
+  return node;
 }
 
 function updateFileNode(node, f) {
   const busy = BUSY.includes(f.status);
+  node.file = f;
+  node.pick.disabled = f.status !== "done";
+  node.pick.checked = selected.has(f.id) && f.status === "done";
+  if (f.status !== "done") selected.delete(f.id);
   node.li.className = `file ${f.status}`;
   node.name.textContent = f.name;
   node.meta.textContent = fileMeta(f);
@@ -870,7 +899,7 @@ function updateFileNode(node, f) {
   if (node.state !== state) {
     node.state = state;
     const parts = [];
-    if (f.status === "done" || f.status === "failed") parts.push(fileActions(f));
+    if (f.status === "done" || f.status === "failed") parts.push(fileActions(node, f));
     node.actions = parts[0] || null;
     node.tail.replaceChildren(...parts, ...(node.errorEl ? [node.errorEl] : []));
   }
@@ -900,8 +929,10 @@ function syncFiles(list) {
     if (!seen.has(id)) {
       node.li.remove();
       fileNodes.delete(id);
+      selected.delete(id);
     }
   }
+  updateMergeSelected();
 }
 
 async function loadFiles() {
@@ -1150,6 +1181,17 @@ $("url-form").addEventListener("submit", async (e) => {
     toast(t("url_started"));
   }
   loadFiles();
+});
+
+$("merge-selected").addEventListener("click", () => {
+  const ids = [...selected];
+  if (ids.length < 2) return;
+  const name = prompt(t("merge_name_q"), "");
+  if (name === null) return;
+  act("/api/compress/merge", { method: "POST", json: { file_ids: ids, name: name.trim() || null } }, () => {
+    selected.clear();
+    loadFiles();
+  });
 });
 
 $("merge-all").addEventListener("click", () => {
