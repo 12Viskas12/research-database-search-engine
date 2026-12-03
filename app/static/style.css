@@ -917,14 +917,25 @@ mark {
   border-color: rgba(248, 113, 113, 0.4);
 }
 
+.file-pick {
+  width: 16px;
+  height: 16px;
+  margin: 0 10px 0 0;
+  accent-color: var(--accent);
+  flex: none;
+}
+
 .file-head {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
 }
 
 .file-name {
+  flex: 1;
+  min-width: 0;
   font-weight: 600;
   overflow-wrap: anywhere;
 }

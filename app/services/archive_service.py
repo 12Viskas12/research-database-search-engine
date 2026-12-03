@@ -63,6 +63,15 @@ def kind_of(name):
     return None
 
 
+def stem_of(name):
+    lowered = (name or "").lower()
+    suffixes = sorted((*TAR_SUFFIXES, *TOOL_SUFFIXES, *ZIP_SUFFIXES, ".7z", *SINGLE), key=len, reverse=True)
+    for suffix in suffixes:
+        if lowered.endswith(suffix) and len(name) > len(suffix):
+            return name[: -len(suffix)]
+    return os.path.splitext(name)[0] or name
+
+
 def magic_of(path):
     try:
         with open(path, "rb") as f:
