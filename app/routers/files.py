@@ -64,6 +64,23 @@ async def upload(file: UploadFile = File(...), admin=Depends(admin_user)):
     return {"id": file_id, "status": "pending"}
 
 
+class RenameBody(BaseModel):
+    name: str
+
+
+@router.patch("/{file_id}")
+async def rename(file_id: int, body: RenameBody, admin=Depends(admin_user)):
+    name = download_service.clean_name(body.name.strip())
+    if not body.name.strip():
+        raise HTTPException(400, "Name is empty")
+    record = await database.get_file(file_id)
+    if record is None:
+        raise HTTPException(404, "File not found")
+    await database.get_pool().execute("UPDATE files SET name = $2 WHERE id = $1", file_id, name)
+    await audit_service.log(admin, "file_renamed", file=file_id, old=record["name"], new=name)
+    return {"id": file_id, "name": name}
+
+
 class UrlBody(BaseModel):
     url: str
 

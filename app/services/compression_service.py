@@ -53,6 +53,20 @@ MARK_UNPACKED = (
     "UPDATE files SET packed = FALSE, codec = NULL, raw_bytes = 0, packed_bytes = 0, "
     "status = 'done', progress = 100, error = NULL WHERE id = $1"
 )
+SPLIT_SOURCES = (
+    "SELECT data->>'source_file' AS name, count(*)::int AS n FROM records "
+    "WHERE file_id = $1 AND data ? 'source_file' GROUP BY 1 ORDER BY 1"
+)
+COUNT_RECORDS = "SELECT count(*)::int FROM records WHERE file_id = $1"
+INSERT_PART = (
+    "INSERT INTO files (name, path, status, rows_count, progress) "
+    "VALUES ($1, '', 'done', $2, 100) RETURNING id"
+)
+MOVE_PART = (
+    "UPDATE records SET file_id = $2, data = data - 'source_file' "
+    "WHERE file_id = $1 AND data->>'source_file' = $3"
+)
+SET_ROWS = "UPDATE files SET rows_count = $2 WHERE id = $1"
 STATS = (
     "SELECT count(*)::int AS files, "
     "(count(*) FILTER (WHERE packed))::int AS packed_files, "
@@ -320,6 +334,39 @@ async def unpack_file(file_id):
                     await conn.executemany(INSERT_RECORD, batch)
                 await conn.execute(DELETE_BLOCKS, file_id)
                 await conn.execute(MARK_UNPACKED, file_id)
+    except Exception as e:
+        await database.set_file_status(file_id, "done", error=str(e))
+        raise
+
+
+async def split_file(file_id):
+    try:
+        state = await database.get_pool().fetchrow(FILE_STATE, file_id)
+        if state is None:
+            raise CompressionError("File not found")
+        if state["packed"]:
+            await unpack_file(file_id)
+        await database.set_file_status(file_id, "splitting")
+        await database.set_file_progress(file_id, 0)
+        async with database.get_pool().acquire() as conn:
+            async with conn.transaction():
+                await lock(conn, [file_id])
+                parts = await conn.fetch(SPLIT_SOURCES, file_id)
+                if not parts:
+                    raise CompressionError("Nothing to split: the file has no source marks")
+                rest = await conn.fetchval(COUNT_RECORDS, file_id) - sum(p["n"] for p in parts)
+                if len(parts) == 1 and rest == 0:
+                    raise CompressionError("Nothing to split: the file has a single source")
+                for part in parts:
+                    name = part["name"].replace("\\", "/").split("/")[-1] or part["name"]
+                    new_id = await conn.fetchval(INSERT_PART, name[:200], part["n"])
+                    await conn.execute(MOVE_PART, file_id, new_id, part["name"])
+                if rest > 0:
+                    await conn.execute(SET_ROWS, file_id, rest)
+                else:
+                    await conn.execute(DELETE_FILES, [file_id])
+        if rest > 0:
+            await database.set_file_status(file_id, "done", rows_count=rest)
     except Exception as e:
         await database.set_file_status(file_id, "done", error=str(e))
         raise
