@@ -5,6 +5,19 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Research Search</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23020503'/%3E%3Ccircle cx='14' cy='14' r='6' fill='none' stroke='%2300ff66' stroke-width='3'/%3E%3Cpath d='M19 19l6 6' stroke='%2300ff66' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <script>
+    try {
+      const saved = localStorage.getItem("theme");
+      if (saved) document.documentElement.dataset.theme = saved;
+      const custom = JSON.parse(localStorage.getItem("themeCustom") || "null");
+      if (custom && saved === "custom") {
+        document.documentElement.style.setProperty("--bg", custom.bg);
+        document.documentElement.style.setProperty("--text", custom.text);
+        document.documentElement.style.setProperty("--accent", custom.accent);
+        document.documentElement.style.setProperty("--on-accent", custom.on);
+      }
+    } catch (e) {}
+  </script>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -15,6 +28,17 @@
         <span class="brand-name" data-i18n="title"></span>
       </a>
       <div class="top-side">
+        <div class="theme-wrap">
+          <button type="button" id="theme-btn" class="link" data-i18n="theme_btn"></button>
+          <div id="theme-pop" class="theme-pop" hidden>
+            <div id="theme-list" class="theme-list"></div>
+            <div class="theme-custom">
+              <label><span data-i18n="theme_accent"></span><input type="color" id="c-accent"></label>
+              <label><span data-i18n="theme_bg"></span><input type="color" id="c-bg"></label>
+              <label><span data-i18n="theme_text"></span><input type="color" id="c-text"></label>
+            </div>
+          </div>
+        </div>
         <div class="lang" role="group" aria-label="Language">
           <button type="button" class="lang-btn" data-lang="uk">UA</button>
           <button type="button" class="lang-btn" data-lang="en">EN</button>
