@@ -1660,3 +1660,106 @@ setLang(detectLang());
 applyStatic();
 document.title = t("title");
 boot();
+
+
+const THEMES = [
+  ["hacker", "#00ff66"],
+  ["cyber", "#00e5ff"],
+  ["amber", "#ffb000"],
+  ["violet", "#8b5cf6"],
+  ["light", "#0a8f4a"],
+  ["furry", "#ff8a3d"],
+  ["custom", "linear-gradient(135deg,#ff3d6e,#3d7bff)"],
+];
+const CUSTOM_VARS = ["--bg", "--text", "--accent", "--on-accent"];
+
+function readStored(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw === null ? fallback : raw;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStored(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    return;
+  }
+}
+
+function onColor(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+  return lum > 0.6 ? "#101010" : "#ffffff";
+}
+
+function applyTheme(name) {
+  const root = document.documentElement;
+  root.dataset.theme = name;
+  writeStored("theme", name);
+  for (const v of CUSTOM_VARS) root.style.removeProperty(v);
+  if (name === "custom") {
+    const c = customColors();
+    root.style.setProperty("--bg", c.bg);
+    root.style.setProperty("--text", c.text);
+    root.style.setProperty("--accent", c.accent);
+    root.style.setProperty("--on-accent", c.on);
+  }
+  document.querySelectorAll(".theme-opt").forEach((b) => b.classList.toggle("active", b.dataset.theme === name));
+}
+
+function customColors() {
+  try {
+    const saved = JSON.parse(readStored("themeCustom", "null"));
+    if (saved) return saved;
+  } catch {
+    return { bg: "#101418", text: "#e6edf3", accent: "#ff3d6e", on: "#ffffff" };
+  }
+  return { bg: "#101418", text: "#e6edf3", accent: "#ff3d6e", on: "#ffffff" };
+}
+
+function setupThemes() {
+  const list = $("theme-list");
+  for (const [name, color] of THEMES) {
+    const dot = el("span", "theme-dot");
+    dot.style.background = color;
+    const opt = el("button", "theme-opt");
+    opt.type = "button";
+    opt.dataset.theme = name;
+    const label = el("span", "", t(`theme_${name}`));
+    label.dataset.i18n = `theme_${name}`;
+    opt.append(dot, label);
+    opt.addEventListener("click", () => {
+      applyTheme(name);
+    });
+    list.append(opt);
+  }
+  const colors = customColors();
+  const inputs = { accent: $("c-accent"), bg: $("c-bg"), text: $("c-text") };
+  for (const key of Object.keys(inputs)) {
+    inputs[key].value = colors[key];
+    inputs[key].addEventListener("input", () => {
+      const next = {
+        accent: inputs.accent.value,
+        bg: inputs.bg.value,
+        text: inputs.text.value,
+      };
+      next.on = onColor(next.accent);
+      writeStored("themeCustom", JSON.stringify(next));
+      applyTheme("custom");
+    });
+  }
+  $("theme-btn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    $("theme-pop").hidden = !$("theme-pop").hidden;
+  });
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".theme-wrap")) $("theme-pop").hidden = true;
+  });
+  applyTheme(document.documentElement.dataset.theme || "hacker");
+}
+
+setupThemes();
