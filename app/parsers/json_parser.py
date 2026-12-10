@@ -1,5 +1,5 @@
-import duckdb
 from app.parsers.base import BaseParser
+from app.parsers.utils import safe_duckdb_connect
 
 
 class JsonParser(BaseParser):
@@ -16,7 +16,7 @@ class JsonParser(BaseParser):
         ingestor.ingest_sql_query(self._query(), table_name, schema)
 
     def parse(self):
-        con = duckdb.connect()
+        con = safe_duckdb_connect()
         try:
             cursor = con.execute(self._query())
             cols = [d[0] for d in cursor.description]

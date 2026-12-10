@@ -1,6 +1,5 @@
-import duckdb
 from app.parsers.base import BaseParser
-from app.parsers.utils import quote_ident
+from app.parsers.utils import check_zip_container, quote_ident, safe_duckdb_connect
 
 
 class XlsxParser(BaseParser):
@@ -9,6 +8,7 @@ class XlsxParser(BaseParser):
         return f"SELECT * FROM read_xlsx('{safe_path}', all_varchar=true)"
 
     def to_postgres(self, ingestor, table_name: str, schema: str = "public"):
+        check_zip_container(self.path)
         con = ingestor._connect()
         q_schema = quote_ident(schema)
         q_table = quote_ident(table_name)
@@ -24,17 +24,24 @@ class XlsxParser(BaseParser):
             con.close()
 
     def parse(self):
+        check_zip_container(self.path)
+        con = None
         try:
-            con = duckdb.connect()
-            con.execute("INSTALL excel; LOAD excel;")
+            con = safe_duckdb_connect(lock_external=False)
+            con.execute("LOAD excel;")
+            con.execute("SET enable_external_access = false;")
             cursor = con.execute(self._duck_query())
             cols = [d[0] for d in cursor.description]
             while rows := cursor.fetchmany(10_000):
                 for r in rows:
                     yield dict(zip(cols, r))
-            con.close()
+            return
         except Exception:
-            yield from self._fallback_openpyxl()
+            pass
+        finally:
+            if con is not None:
+                con.close()
+        yield from self._fallback_openpyxl()
 
     def _fallback_openpyxl(self):
         import openpyxl
@@ -45,6 +52,9 @@ class XlsxParser(BaseParser):
                 rows_iter = sheet.iter_rows(values_only=True)
                 header = None
                 for row in rows_iter:
+                    if not row:
+                        continue
+                    row = row[:256]
                     if not any(v is not None and str(v).strip() != "" for v in row):
                         continue
                     if header is None:

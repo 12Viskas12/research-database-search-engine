@@ -3,6 +3,7 @@ import gzip
 import hashlib
 import lzma
 import os
+import resource
 import shutil
 import subprocess
 import tarfile
@@ -10,12 +11,16 @@ import uuid
 import zipfile
 from contextlib import ExitStack
 
+from app.core.config import settings
 from app.parsers.factory import PARSERS
 
 CHUNK = 1024 * 1024
 MAX_NAME = 255
-MAX_ARCHIVE_ENTRIES = int(os.getenv("MAX_ARCHIVE_ENTRIES", "5000"))
-MAX_ARCHIVE_BYTES = int(os.getenv("MAX_ARCHIVE_BYTES", str(20 * 1024**3)))
+MAX_ARCHIVE_ENTRIES = int(os.getenv("MAX_ARCHIVE_ENTRIES", str(settings.max_archive_entries)))
+MAX_ARCHIVE_BYTES = int(os.getenv("MAX_ARCHIVE_BYTES", str(settings.max_archive_bytes)))
+MAX_ARCHIVE_RATIO = int(os.getenv("MAX_ARCHIVE_RATIO", str(settings.max_archive_ratio)))
+RATIO_THRESHOLD_BYTES = 50 * 1024 * 1024
+TOOL_TIMEOUT = 180
 TAR_SUFFIXES = (".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tbz", ".tar.xz", ".txz", ".tar")
 SINGLE = {".gz": gzip.open, ".bz2": bz2.open, ".xz": lzma.open}
 ZIP_SUFFIXES = (".zip", ".zipx", ".cbz", ".jar", ".war")
@@ -37,15 +42,34 @@ MAGIC = (
     (b"\xfd7zXZ\x00", "single"),
 )
 TOOLS = (
-    ("unar", lambda exe, src, out: [exe, "-no-directory", "-quiet", "-no-recursion", "-output-directory", out, src]),
-    ("7zz", lambda exe, src, out: [exe, "x", "-y", "-p-", f"-o{out}", src]),
-    ("7z", lambda exe, src, out: [exe, "x", "-y", "-p-", f"-o{out}", src]),
+    ("unar", lambda exe, src, out: [exe, "-no-directory", "-quiet", "-no-recursion", "-output-directory", out, "--", src]),
+    ("7zz", lambda exe, src, out: [exe, "x", "-y", "-p-", f"-o{out}", "--", src]),
+    ("7z", lambda exe, src, out: [exe, "x", "-y", "-p-", f"-o{out}", "--", src]),
     ("bsdtar", lambda exe, src, out: [exe, "-xf", src, "-C", out]),
 )
 
 
 class ArchiveError(Exception):
     pass
+
+
+def check_ratio(extracted_bytes, compressed_bytes):
+    if extracted_bytes > RATIO_THRESHOLD_BYTES:
+        base = max(compressed_bytes, 1024)
+        if extracted_bytes / base > MAX_ARCHIVE_RATIO:
+            raise ArchiveError("Suspicious compression ratio (archive bomb detected)")
+
+
+def _set_tool_limits(max_bytes):
+    limit = max(1024 * 1024, int(max_bytes))
+    try:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+    except (ValueError, OSError):
+        pass
+    try:
+        resource.setrlimit(resource.RLIMIT_CPU, (TOOL_TIMEOUT, TOOL_TIMEOUT))
+    except (ValueError, OSError):
+        pass
 
 
 def kind_of(name):
@@ -131,10 +155,13 @@ class Entry:
 
 
 class Reader:
-    def __init__(self, path, name, stack):
+    def __init__(self, path, name, stack, max_bytes=MAX_ARCHIVE_BYTES, max_entries=MAX_ARCHIVE_ENTRIES):
         self.path = path
         self.name = name
         self.stack = stack
+        self.max_bytes = max_bytes
+        self.max_entries = max_entries
+        self.archive_size = max(1, os.path.getsize(path)) if path and os.path.exists(path) else 1
 
     def entries(self):
         raise NotImplementedError
@@ -146,9 +173,25 @@ class ZipReader(Reader):
             zf = self.stack.enter_context(zipfile.ZipFile(self.path))
         except zipfile.BadZipFile:
             raise ArchiveError("Corrupted ZIP archive")
-        infos = [i for i in zf.infolist() if not i.is_dir()]
+        all_infos = zf.infolist()
+        if len(all_infos) > self.max_entries:
+            raise ArchiveError(f"Archive contains too many entries (limit {self.max_entries})")
+        infos = [i for i in all_infos if not i.is_dir()]
+        total_declared = 0
+        for info in infos:
+            fsize = max(0, info.file_size or 0)
+            csize = max(1, info.compress_size or 1)
+            if fsize > self.max_bytes:
+                raise ArchiveError("Archive member exceeds maximum extracted size")
+            check_ratio(fsize, csize)
+            total_declared += fsize
+            if total_declared > self.max_bytes:
+                raise ArchiveError("Archive exceeds maximum extracted size")
+        check_ratio(total_declared, self.archive_size)
         if any(i.compress_type not in (0, 8, 12, 14) for i in infos):
-            yield from ToolReader(self.path, self.name, self.stack).entries()
+            yield from ToolReader(
+                self.path, self.name, self.stack, self.max_bytes, self.max_entries
+            ).entries()
             return
         for info in infos:
             yield Entry(zip_name(info), lambda i=info: zf.open(i), bool(info.flag_bits & 1))
@@ -160,8 +203,20 @@ class TarReader(Reader):
             tf = self.stack.enter_context(tarfile.open(self.path, "r:*"))
         except (tarfile.TarError, EOFError, OSError):
             raise ArchiveError("Corrupted TAR archive")
+        scanned = 0
+        total_declared = 0
         for member in tf:
+            scanned += 1
+            if scanned > self.max_entries:
+                raise ArchiveError(f"Archive contains too many entries (limit {self.max_entries})")
             if member.isfile():
+                msize = max(0, member.size or 0)
+                if msize > self.max_bytes:
+                    raise ArchiveError("Archive member exceeds maximum extracted size")
+                total_declared += msize
+                if total_declared > self.max_bytes:
+                    raise ArchiveError("Archive exceeds maximum extracted size")
+                check_ratio(total_declared, self.archive_size)
                 yield Entry(member.name, lambda m=member: tf.extractfile(m))
 
 
@@ -169,7 +224,8 @@ class SingleReader(Reader):
     def entries(self):
         opener = SINGLE.get(os.path.splitext(self.name.lower())[1])
         if opener is None:
-            head = open(self.path, "rb").read(6)
+            with open(self.path, "rb") as fh:
+                head = fh.read(6)
             opener = bz2.open if head.startswith(b"BZh") else lzma.open if head.startswith(b"\xfd7z") else gzip.open
         name = os.path.splitext(os.path.basename(self.name))[0] or "data"
         yield Entry(name, lambda: opener(self.path, "rb"))
@@ -187,27 +243,42 @@ class SevenZipReader(Reader):
                 if z.needs_password():
                     raise ArchiveError("The archive is password protected")
                 info_list = z.list()
-                if len(info_list) > MAX_ARCHIVE_ENTRIES:
-                    raise ArchiveError(f"Archive contains too many entries (limit {MAX_ARCHIVE_ENTRIES})")
+                if len(info_list) > self.max_entries:
+                    raise ArchiveError(f"Archive contains too many entries (limit {self.max_entries})")
                 total_uncompressed = 0
                 for info in info_list:
                     norm = info.filename.replace("\\", "/")
                     if norm.startswith("/") or ".." in norm.split("/"):
                         raise ArchiveError("Archive contains unsafe path")
                     if not info.is_directory:
-                        total_uncompressed += info.uncompressed or 0
-                        if total_uncompressed > MAX_ARCHIVE_BYTES:
+                        u_size = max(0, info.uncompressed or 0)
+                        c_size = max(1, info.compressed or self.archive_size)
+                        check_ratio(u_size, c_size)
+                        total_uncompressed += u_size
+                        if total_uncompressed > self.max_bytes:
                             raise ArchiveError("Archive exceeds maximum extracted size")
+                check_ratio(total_uncompressed, self.archive_size)
                 z.extractall(path=tmp)
         except ArchiveError:
             raise
         except Exception as e:
             raise ArchiveError(f"Cannot read 7z archive: {e}")
-        for root, _, files in os.walk(tmp):
+        root = os.path.realpath(tmp)
+        actual_files = 0
+        actual_bytes = 0
+        for base, _, files in os.walk(tmp):
             for name in files:
-                full = os.path.join(root, name)
-                if not os.path.islink(full):
-                    yield Entry(os.path.relpath(full, tmp), lambda p=full: open(p, "rb"))
+                full = os.path.join(base, name)
+                if os.path.islink(full) or not os.path.realpath(full).startswith(root + os.sep):
+                    continue
+                actual_files += 1
+                if actual_files > self.max_entries:
+                    raise ArchiveError(f"Archive contains too many entries (limit {self.max_entries})")
+                actual_bytes += os.path.getsize(full)
+                if actual_bytes > self.max_bytes:
+                    raise ArchiveError("Archive exceeds maximum extracted size")
+                check_ratio(actual_bytes, self.archive_size)
+                yield Entry(os.path.relpath(full, tmp), lambda p=full: open(p, "rb"))
 
 
 class ToolReader(Reader):
@@ -222,13 +293,19 @@ class ToolReader(Reader):
             if not exe:
                 continue
             tried = True
-            result = subprocess.run(
-                build(exe, self.path, tmp),
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                errors="replace",
-            )
+            try:
+                result = subprocess.run(
+                    build(exe, self.path, tmp),
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                    timeout=TOOL_TIMEOUT,
+                    preexec_fn=lambda: _set_tool_limits(self.max_bytes),
+                )
+            except subprocess.TimeoutExpired:
+                shutil.rmtree(tmp, True)
+                raise ArchiveError("Archive extraction timed out")
             if result.returncode == 0 and any(files for _, _, files in os.walk(tmp)):
                 break
             error = (result.stderr or result.stdout).strip().splitlines()[-1:] or [""]
@@ -242,11 +319,20 @@ class ToolReader(Reader):
                 raise ArchiveError("The archive is password protected")
             raise ArchiveError(f"Cannot read archive: {error or 'unknown error'}")
         root = os.path.realpath(tmp)
+        actual_files = 0
+        actual_bytes = 0
         for base, _, files in os.walk(tmp):
             for name in files:
                 full = os.path.join(base, name)
                 if os.path.islink(full) or not os.path.realpath(full).startswith(root + os.sep):
                     continue
+                actual_files += 1
+                if actual_files > self.max_entries:
+                    raise ArchiveError(f"Archive contains too many entries (limit {self.max_entries})")
+                actual_bytes += os.path.getsize(full)
+                if actual_bytes > self.max_bytes:
+                    raise ArchiveError("Archive exceeds maximum extracted size")
+                check_ratio(actual_bytes, self.archive_size)
                 yield Entry(os.path.relpath(full, tmp), lambda p=full: open(p, "rb"))
 
 
@@ -259,7 +345,7 @@ READERS = {
 }
 
 
-def write_member(entry, dest_dir, ext, max_bytes=MAX_ARCHIVE_BYTES):
+def write_member(entry, dest_dir, ext, max_bytes=MAX_ARCHIVE_BYTES, archive_size=1, prev_extracted=0):
     target = os.path.join(dest_dir, f"{uuid.uuid4().hex}{ext}")
     digest = hashlib.sha256()
     written = 0
@@ -269,6 +355,7 @@ def write_member(entry, dest_dir, ext, max_bytes=MAX_ARCHIVE_BYTES):
                 written += len(chunk)
                 if written > max_bytes:
                     raise ArchiveError("Archive exceeds maximum extracted size")
+                check_ratio(prev_extracted + written, archive_size)
                 digest.update(chunk)
                 out.write(chunk)
     except ArchiveError:
@@ -286,19 +373,32 @@ def write_member(entry, dest_dir, ext, max_bytes=MAX_ARCHIVE_BYTES):
     return target, digest.hexdigest(), written
 
 
-def extract(path, name, dest_dir, kind=None):
+def extract(path, name, dest_dir, kind=None, budget=None):
     kind = kind or detect(path, name)
     if kind is None:
         raise ArchiveError("Not a supported archive")
     os.makedirs(dest_dir, exist_ok=True)
+    archive_size = max(1, os.path.getsize(path)) if path and os.path.exists(path) else 1
+    if budget is None:
+        budget = {
+            "bytes_left": MAX_ARCHIVE_BYTES,
+            "entries_left": MAX_ARCHIVE_ENTRIES,
+            "root_size": archive_size,
+            "total_extracted": 0,
+        }
+    if budget["entries_left"] <= 0:
+        raise ArchiveError(f"Archive contains too many entries (limit {MAX_ARCHIVE_ENTRIES})")
+    if budget["bytes_left"] <= 0:
+        raise ArchiveError("Archive exceeds maximum extracted size")
     members, skipped = [], []
-    total_bytes = 0
-    entry_count = 0
     with ExitStack() as stack:
         try:
-            for entry in READERS[kind](path, name, stack).entries():
-                entry_count += 1
-                if entry_count > MAX_ARCHIVE_ENTRIES:
+            reader = READERS[kind](
+                path, name, stack, max_bytes=budget["bytes_left"], max_entries=budget["entries_left"]
+            )
+            for entry in reader.entries():
+                budget["entries_left"] -= 1
+                if budget["entries_left"] < 0:
                     raise ArchiveError(f"Archive contains too many entries (limit {MAX_ARCHIVE_ENTRIES})")
                 rel = safe_relpath(entry.name)[-MAX_NAME:]
                 parts = rel.split("/")
@@ -313,9 +413,15 @@ def extract(path, name, dest_dir, kind=None):
                     skipped.append({"name": rel, "reason": "Unsupported file type"})
                     continue
                 target, sha, written = write_member(
-                    entry, dest_dir, ext, max_bytes=MAX_ARCHIVE_BYTES - total_bytes
+                    entry,
+                    dest_dir,
+                    ext,
+                    max_bytes=budget["bytes_left"],
+                    archive_size=min(archive_size, budget["root_size"]),
+                    prev_extracted=budget["total_extracted"],
                 )
-                total_bytes += written
+                budget["bytes_left"] -= written
+                budget["total_extracted"] += written
                 members.append({"name": rel, "path": target, "sha256": sha})
         except Exception:
             for item in members:

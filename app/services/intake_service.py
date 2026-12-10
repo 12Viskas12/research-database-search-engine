@@ -11,7 +11,7 @@ from app.parsers.chain import ChainParser
 from app.services import archive_service, audit_service
 from app.services.ingestion_service import ingest
 
-MAX_DEPTH = 8
+MAX_DEPTH = 3
 
 
 def file_hash(path):
@@ -37,21 +37,42 @@ def remove(path):
         pass
 
 
-async def collect(path, name, members, skipped, folders, depth=0):
+async def collect(path, name, members, skipped, folders, depth=0, budget=None):
+    if budget is None:
+        root_size = max(1, os.path.getsize(path)) if path and os.path.exists(path) else 1
+        budget = {
+            "bytes_left": archive_service.MAX_ARCHIVE_BYTES,
+            "entries_left": archive_service.MAX_ARCHIVE_ENTRIES,
+            "root_size": root_size,
+            "total_extracted": 0,
+        }
     kind = await asyncio.to_thread(archive_service.detect, path, name)
-    if kind is None or depth >= MAX_DEPTH:
+    if kind is None:
         members.append((name, path))
+        return
+    if depth >= MAX_DEPTH:
+        skipped.append({"name": name, "reason": f"Archive nesting exceeds limit ({MAX_DEPTH})"})
+        if depth > 0:
+            await asyncio.to_thread(remove, path)
         return
     tmp = os.path.join(settings.upload_dir, f"x{uuid.uuid4().hex}")
     folders.append(tmp)
     try:
-        found, rejected = await asyncio.to_thread(archive_service.extract, path, name, tmp, kind)
+        found, rejected = await asyncio.to_thread(
+            archive_service.extract, path, name, tmp, kind, budget
+        )
     except archive_service.ArchiveError as e:
         skipped.append({"name": name, "reason": str(e)})
+        if depth > 0:
+            await asyncio.to_thread(remove, path)
         return
+    if depth > 0:
+        await asyncio.to_thread(remove, path)
     skipped.extend({"name": f"{name}/{s['name']}", "reason": s["reason"]} for s in rejected)
     for member in found:
-        await collect(member["path"], member["name"], members, skipped, folders, depth + 1)
+        await collect(
+            member["path"], member["name"], members, skipped, folders, depth + 1, budget
+        )
 
 
 async def expand(queue, file_id):

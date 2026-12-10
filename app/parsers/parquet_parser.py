@@ -1,5 +1,5 @@
-import duckdb
 from app.parsers.base import BaseParser
+from app.parsers.utils import safe_duckdb_connect
 
 
 class ParquetParser(BaseParser):
@@ -11,10 +11,12 @@ class ParquetParser(BaseParser):
         ingestor.ingest_sql_query(self._query(), table_name, schema)
 
     def parse(self):
-        con = duckdb.connect()
-        cursor = con.execute(self._query())
-        cols = [d[0] for d in cursor.description]
-        while rows := cursor.fetchmany(10_000):
-            for r in rows:
-                yield dict(zip(cols, r))
-        con.close()
+        con = safe_duckdb_connect()
+        try:
+            cursor = con.execute(self._query())
+            cols = [d[0] for d in cursor.description]
+            while rows := cursor.fetchmany(10_000):
+                for r in rows:
+                    yield dict(zip(cols, r))
+        finally:
+            con.close()

@@ -1,6 +1,7 @@
 from lxml import etree, html
 from app.parsers.base import BaseParser
 
+MAX_HTML_BYTES = 100 * 1024 * 1024
 BLOCKS = (
     "p", "div", "li", "br", "tr", "pre", "blockquote", "section", "article",
     "h1", "h2", "h3", "h4", "h5", "h6", "dt", "dd", "header", "footer", "td", "th",
@@ -13,7 +14,10 @@ def cell_text(cell) -> str:
 
 class HtmlParser(BaseParser):
     def parse(self):
-        tree = html.parse(self.path)
+        if self.size > MAX_HTML_BYTES:
+            raise ValueError("HTML file is too large to parse in memory")
+        parser = html.HTMLParser(no_network=True, huge_tree=False)
+        tree = html.parse(self.path, parser=parser)
         etree.strip_elements(tree, "script", "style", "noscript", with_tail=False)
         root = tree.getroot()
         if root is None:

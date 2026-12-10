@@ -42,7 +42,8 @@ CREATE_USER = (
 )
 UPSERT_ADMIN = (
     "INSERT INTO users (username, pass_hash, role) VALUES ($1, $2, 'creator') "
-    "ON CONFLICT (lower(username)) DO UPDATE SET role = 'creator' "
+    "ON CONFLICT (lower(username)) DO UPDATE "
+    "SET role = 'creator', pass_hash = EXCLUDED.pass_hash, blocked = FALSE "
     "RETURNING id, (xmax = 0) AS created"
 )
 USER_BY_NAME = (
@@ -162,6 +163,8 @@ def hash_password(password, salt=None):
 
 
 def check_password(password, stored):
+    if not isinstance(password, str) or not 1 <= len(password) <= 128:
+        return False
     try:
         _, salt, digest = stored.split("$")
         expected = base64.b64decode(digest)
@@ -348,9 +351,15 @@ async def create_session(conn, user_id):
     return token
 
 
-async def register(token, username, password):
+async def register(token, username, password, ip=""):
     username = (username or "").strip()
     password = password or ""
+    name_key = username.lower()[:64] or "_anon"
+    if ip and await is_ip_banned(ip):
+        raise AuthError("Your IP is banned", 403)
+    if ip and await throttled(ip, name_key):
+        await ban_ip(ip)
+        raise AuthError("Your IP is banned", 403)
     validate_credentials(username, password)
     pass_hash = await asyncio.to_thread(hash_password, password)
     try:
@@ -358,6 +367,10 @@ async def register(token, username, password):
             async with conn.transaction():
                 invite = await conn.fetchrow(CLAIM_INVITE, normalize_token(token))
                 if invite is None:
+                    if ip:
+                        banned = await record_fail(ip, name_key)
+                        if banned:
+                            raise AuthError("Too many failed attempts. Your IP is banned", 403)
                     raise AuthError("Token is invalid or expired")
                 user = await conn.fetchrow(
                     CREATE_USER,
@@ -373,6 +386,8 @@ async def register(token, username, password):
         if "tg" in (e.constraint_name or ""):
             raise AuthError("This Telegram is already linked to another account")
         raise AuthError("Username is already taken")
+    if ip:
+        await clear_fails(ip, name_key)
     return public_user(user), session
 
 
@@ -384,9 +399,9 @@ async def login(username, password, ip):
         await ban_ip(ip)
         raise AuthError("Your IP is banned", 403)
     pool = database.get_pool()
-    row = await pool.fetchrow(USER_BY_NAME, (username or "").strip())
+    row = await pool.fetchrow(USER_BY_NAME, (username or "").strip()[:64])
     ok = await asyncio.to_thread(
-        check_password, password or "", row["pass_hash"] if row else DUMMY_HASH
+        check_password, (password or "")[:256], row["pass_hash"] if row else DUMMY_HASH
     )
     if not row or not ok:
         banned = await record_fail(ip, name)
@@ -603,14 +618,22 @@ async def quota_now(user):
     return quota_info(user["role"], used)
 
 
-async def change_password(user, current, new, token):
+async def change_password(user, current, new, token, ip=""):
     new = new or ""
     if not 8 <= len(new) <= 128:
         raise AuthError("Password: 8 to 128 characters")
+    name_key = user["username"].lower()[:64]
+    if ip and await throttled(ip, name_key):
+        await ban_ip(ip)
+        raise AuthError("Your IP is banned", 403)
     pool = database.get_pool()
     stored = await pool.fetchval(USER_PASS, user["id"])
-    if not await asyncio.to_thread(check_password, current or "", stored or DUMMY_HASH):
+    if not await asyncio.to_thread(check_password, (current or "")[:256], stored or DUMMY_HASH):
+        if ip:
+            await record_fail(ip, name_key)
         raise AuthError("Current password is wrong", 403)
+    if ip:
+        await clear_fails(ip, name_key)
     pass_hash = await asyncio.to_thread(hash_password, new)
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -618,14 +641,16 @@ async def change_password(user, current, new, token):
             await conn.execute(DROP_OTHER_SESSIONS, user["id"], session_hash(token or ""))
 
 
-async def reset_password(user_id, new=None):
+async def reset_password(user_id, new=None, acting_id=None, acting_role=None):
     new = new or secrets.token_urlsafe(9)
     if not 8 <= len(new) <= 128:
         raise AuthError("Password: 8 to 128 characters")
     pass_hash = await asyncio.to_thread(hash_password, new)
     async with database.get_pool().acquire() as conn:
         async with conn.transaction():
-            if await conn.fetchval(GET_USER, user_id) is None:
+            if acting_id is not None:
+                await guard_admin(conn, user_id, acting_id, acting_role)
+            elif await conn.fetchval(GET_USER, user_id) is None:
                 raise AuthError("User not found", 404)
             await conn.execute(SET_PASS, user_id, pass_hash)
             await conn.execute(DROP_USER_SESSIONS, user_id)
@@ -643,11 +668,28 @@ async def link_code(user):
 
 async def link_tg(code, tg_id):
     code = re.sub(r"[^A-Z0-9]", "", (code or "").upper())
+    fail_key = f"tg:link:fail:{tg_id}"
+    try:
+        redis = await get_redis()
+        if int(await redis.get(fail_key) or 0) >= 5:
+            raise AuthError("Code is invalid or expired", 429)
+    except AuthError:
+        raise
+    except Exception:
+        redis = None
     try:
         async with database.get_pool().acquire() as conn:
             async with conn.transaction():
                 user_id = await conn.fetchval(CLAIM_LINK, code)
                 if user_id is None:
+                    if redis is not None:
+                        try:
+                            pipe = redis.pipeline()
+                            pipe.incr(fail_key)
+                            pipe.expire(fail_key, WINDOW)
+                            await pipe.execute()
+                        except Exception:
+                            pass
                     raise AuthError("Code is invalid or expired")
                 await conn.execute(SET_TG, user_id, tg_id)
                 row = await conn.fetchrow(
@@ -655,6 +697,11 @@ async def link_tg(code, tg_id):
                 )
     except asyncpg.UniqueViolationError:
         raise AuthError("This Telegram is already linked to another account")
+    if redis is not None:
+        try:
+            await redis.delete(fail_key)
+        except Exception:
+            pass
     return dict(row)
 
 

@@ -26,12 +26,14 @@ def clean_data(data):
         raise AuthError("Record must be an object with 1 to 100 fields")
     out = {}
     for key, value in data.items():
-        if not isinstance(key, str) or not key.strip() or len(key) > 100:
+        if not isinstance(key, str) or "\x00" in key or not key.strip() or len(key) > 100:
             raise AuthError("Invalid field name")
         if isinstance(value, (dict, list)):
             raise AuthError("Field values must be text, numbers or empty")
-        if isinstance(value, str) and len(value) > MAX_VALUE:
-            raise AuthError("Field value is too long")
+        if isinstance(value, str):
+            value = value.replace("\x00", "")
+            if len(value) > MAX_VALUE:
+                raise AuthError("Field value is too long")
         out[key.strip()] = value
     if len(json.dumps(out, ensure_ascii=False)) > MAX_BYTES:
         raise AuthError("Record is too large")

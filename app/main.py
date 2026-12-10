@@ -1,5 +1,8 @@
 from contextlib import asynccontextmanager
+import hmac
+import ipaddress
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
@@ -11,6 +14,36 @@ from app.core.redis_client import close_redis, get_redis
 from app.db import database
 from app.routers import admin, auth, compress, files, pages, search
 from app.services import auth_service, metrics_service, vocab_service
+
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _same_origin(request: Request) -> bool:
+    sec_site = request.headers.get("sec-fetch-site", "").lower()
+    if sec_site and sec_site not in ("same-origin", "none"):
+        return False
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+    allowed_hosts = {h.strip().lower() for h in host.split(",") if h.strip()}
+    if settings.site_url:
+        parsed_site = urlsplit(settings.site_url)
+        if parsed_site.netloc:
+            allowed_hosts.add(parsed_site.netloc.lower())
+    for header in ("origin", "referer"):
+        val = request.headers.get(header)
+        if val:
+            parsed = urlsplit(val)
+            if not parsed.netloc or (allowed_hosts and parsed.netloc.lower() not in allowed_hosts):
+                return False
+            break
+    return True
+
+
+def _is_internal_ip(ip: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip)
+        return addr.is_loopback or addr.is_private
+    except ValueError:
+        return False
 
 
 async def backfill_vocab():
@@ -33,11 +66,16 @@ async def lifespan(app):
 
 
 logs.setup()
-app = FastAPI(lifespan=lifespan)
+app = FastAPI(
+    lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
 
 
 @app.middleware("http")
-async def ip_ban_guard(request: Request, call_next):
+async def security_and_ip_guard(request: Request, call_next):
     path = request.url.path
     if path not in ("/health", "/metrics"):
         ip = request.client.host if request.client else ""
@@ -52,7 +90,14 @@ async def ip_ban_guard(request: Request, call_next):
                 "</div></body></html>",
                 status_code=403,
             )
-    return await call_next(request)
+    if request.method not in SAFE_METHODS and path.startswith("/api/"):
+        if not _same_origin(request):
+            return JSONResponse({"detail": "Cross-origin request blocked"}, status_code=403)
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    return response
 
 
 app.middleware("http")(logs.request_logger)
@@ -78,7 +123,12 @@ async def health():
 async def metrics_endpoint(request: Request):
     if settings.metrics_token:
         header = request.headers.get("authorization", "")
-        if header != f"Bearer {settings.metrics_token}":
+        expected = f"Bearer {settings.metrics_token}"
+        if not hmac.compare_digest(header.encode(), expected.encode()):
+            return JSONResponse({"detail": "Forbidden"}, status_code=403)
+    else:
+        ip = request.client.host if request.client else ""
+        if not _is_internal_ip(ip):
             return JSONResponse({"detail": "Forbidden"}, status_code=403)
     return PlainTextResponse(
         await metrics_service.collect(), media_type="text/plain; version=0.0.4"

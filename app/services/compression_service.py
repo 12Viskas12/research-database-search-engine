@@ -401,11 +401,18 @@ async def merge_files(target_id, source_ids, method="bz2"):
         raise
 
 
+MAX_SCAN_BLOCKS = 250
+
+
 async def search_packed(conn, spec, files, limit):
     hits = []
+    scanned = 0
     async for block in conn.cursor(SEARCH_BLOCKS, files or None, prefetch=4):
         if not bloom_accepts(block["bloom"], spec):
             continue
+        scanned += 1
+        if scanned > MAX_SCAN_BLOCKS:
+            break
         found = await asyncio.to_thread(
             scan_block, block["payload"], block["codec"], spec
         )

@@ -10,11 +10,14 @@ from app.services import compression_service, normalize
 WORD = compression_service.WORD
 FIELD = re.compile(r'(?<!\S)([^\W\d_][\w.-]+):(?:"([^"]+)"|([^\s"]+))')
 MAX_TERMS = 8
+MAX_TERM_LEN = 64
 FUZZY_LIMIT = 6
 PREFIX_LIMIT = 12
 FUZZY_POOL = 40
+SEARCH_SEMAPHORE = asyncio.Semaphore(12)
 
 SET_SIMILARITY = "SELECT set_config('pg_trgm.similarity_threshold', '0.2', true)"
+SET_TIMEOUT = "SET LOCAL statement_timeout = '15s'"
 FUZZY_SQL = (
     "SELECT word, freq FROM vocab WHERE word % $1 "
     "ORDER BY similarity(word, $1) DESC, freq DESC LIMIT $2"
@@ -73,14 +76,15 @@ def parse(raw, files=None):
         value = (match.group(2) or match.group(3) or "").strip()
         if not value or value.startswith("//"):
             return match.group(0)
-        filters.append((match.group(1).lower(), value.lower()))
+        filters.append((match.group(1).lower()[:64], value.lower()[:120]))
         return " "
 
-    text = FIELD.sub(take, raw or "")
+    text = FIELD.sub(take, (raw or "")[:500])
     text = normalize.query_text(" ".join(text.split()))
     terms = []
     for word in WORD.findall(text.lower()):
-        if word not in terms:
+        word = word[:MAX_TERM_LEN]
+        if word and word not in terms:
             terms.append(word)
     return Query(text, terms[:MAX_TERMS], filters[:5], list(files or []))
 
@@ -263,16 +267,18 @@ async def search(raw, limit=20, offset=0, files=None, hidden=False):
     if not q.text and not q.filters:
         return {"items": [], "more": False, "marks": []}
     need = offset + limit + 1
-    async with database.get_pool().acquire() as conn:
-        async with conn.transaction(isolation="repeatable_read", readonly=True):
-            if q.terms:
-                q.groups = await expand(conn, q.terms)
-            items, marks = [], []
-            for stage in build_stages(q):
-                items = await run_stage(conn, q, stage, need)
-                if items:
-                    marks = stage["marks"]
-                    break
+    async with SEARCH_SEMAPHORE:
+        async with database.get_pool().acquire() as conn:
+            async with conn.transaction(isolation="repeatable_read", readonly=True):
+                await conn.execute(SET_TIMEOUT)
+                if q.terms:
+                    q.groups = await expand(conn, q.terms)
+                items, marks = [], []
+                for stage in build_stages(q):
+                    items = await run_stage(conn, q, stage, need)
+                    if items:
+                        marks = stage["marks"]
+                        break
     page = items[offset : offset + limit]
     return {"items": page, "more": len(items) > offset + limit, "marks": marks}
 

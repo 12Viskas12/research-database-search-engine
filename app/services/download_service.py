@@ -1,8 +1,11 @@
 import asyncio
+import http.client
 import ipaddress
 import os
 import re
 import socket
+import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -15,6 +18,7 @@ from app.db import database
 CHUNK = 1024 * 1024
 MAX_REDIRECTS = 8
 TIMEOUT = 30
+MAX_DOWNLOAD_SECONDS = 3600
 AGENT = "Mozilla/5.0 (compatible; viskas-fetch)"
 
 
@@ -23,19 +27,26 @@ class DownloadError(Exception):
 
 
 def check_host(host):
+    if not host:
+        raise DownloadError("Host not found")
     try:
         infos = socket.getaddrinfo(host, None)
     except socket.gaierror:
         raise DownloadError("Host not found")
+    if not infos:
+        raise DownloadError("Host not found")
+    verified_ips = []
     for info in infos:
         try:
-            address = ipaddress.ip_address(info[4][0].split("%")[0])
+            raw_ip = info[4][0].split("%")[0]
+            address = ipaddress.ip_address(raw_ip)
         except ValueError:
             raise DownloadError("This address is not allowed")
         if address.version == 6 and address.ipv4_mapped:
             address = address.ipv4_mapped
         if (
-            address.is_private
+            not address.is_global
+            or address.is_private
             or address.is_loopback
             or address.is_link_local
             or address.is_reserved
@@ -43,6 +54,8 @@ def check_host(host):
             or address.is_unspecified
         ):
             raise DownloadError("This address is not allowed")
+        verified_ips.append(raw_ip)
+    return verified_ips[0]
 
 
 def check_url(url):
@@ -52,7 +65,44 @@ def check_url(url):
     check_host(parts.hostname)
 
 
+class SafeHTTPConnection(http.client.HTTPConnection):
+    def connect(self):
+        ip = check_host(self.host)
+        self.sock = socket.create_connection((ip, self.port), self.timeout, self.source_address)
+        if self._tunnel_host:
+            check_host(self._tunnel_host)
+            self._tunnel()
+
+
+class SafeHTTPSConnection(http.client.HTTPSConnection):
+    def connect(self):
+        ip = check_host(self.host)
+        sock = socket.create_connection((ip, self.port), self.timeout, self.source_address)
+        server_hostname = self.host
+        if self._tunnel_host:
+            self.sock = sock
+            check_host(self._tunnel_host)
+            self._tunnel()
+            server_hostname = self._tunnel_host
+        self.sock = self._context.wrap_socket(sock, server_hostname=server_hostname)
+
+
+class SafeHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(SafeHTTPConnection, req)
+
+
+class SafeHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self):
+        super().__init__(context=ssl.create_default_context())
+
+    def https_open(self, req):
+        return self.do_open(SafeHTTPSConnection, req, context=self._context)
+
+
 class Redirects(urllib.request.HTTPRedirectHandler):
+    max_redirections = MAX_REDIRECTS
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         check_url(urllib.parse.urljoin(req.full_url, newurl))
         return super().redirect_request(req, fp, code, msg, headers, newurl)
@@ -85,19 +135,29 @@ def _drop(path):
 
 def fetch(url, dest_dir, on_progress):
     check_url(url)
-    opener = urllib.request.build_opener(Redirects)
+    opener = urllib.request.build_opener(SafeHTTPHandler, SafeHTTPSHandler, Redirects)
     request = urllib.request.Request(url, headers={"User-Agent": AGENT})
     os.makedirs(dest_dir, exist_ok=True)
     tmp = os.path.join(dest_dir, f"{uuid.uuid4().hex}.part")
+    max_bytes = settings.max_upload_bytes
+    started = time.monotonic()
     try:
         with opener.open(request, timeout=TIMEOUT) as response, open(tmp, "wb") as out:
             name = clean_name(filename_from(response, url))
             total = int(response.headers.get("Content-Length") or 0)
+            if total > max_bytes:
+                raise DownloadError("Remote file exceeds maximum allowed size")
             done = 0
             while chunk := response.read(CHUNK):
-                out.write(chunk)
                 done += len(chunk)
+                if done > max_bytes:
+                    raise DownloadError("Remote file exceeds maximum allowed size")
+                if time.monotonic() - started > MAX_DOWNLOAD_SECONDS:
+                    raise DownloadError("Download timed out")
+                out.write(chunk)
                 on_progress(done, total)
+            if done == 0:
+                raise DownloadError("Downloaded file is empty")
     except DownloadError:
         _drop(tmp)
         raise

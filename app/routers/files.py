@@ -6,7 +6,7 @@ import uuid
 
 import aiofiles
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.core.config import settings
 from app.core.deps import admin_user
@@ -28,10 +28,13 @@ async def upload(file: UploadFile = File(...), admin=Depends(admin_user)):
     path = os.path.join(settings.upload_dir, f"{uuid.uuid4().hex}{ext}")
     digest = hashlib.sha256()
     total_bytes = 0
+    max_bytes = settings.max_upload_bytes
     try:
         async with aiofiles.open(path, "wb") as out:
             while chunk := await file.read(1024 * 1024):
                 total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    raise HTTPException(413, "File exceeds maximum allowed upload size")
                 digest.update(chunk)
                 await out.write(chunk)
     except Exception:
@@ -65,7 +68,7 @@ async def upload(file: UploadFile = File(...), admin=Depends(admin_user)):
 
 
 class RenameBody(BaseModel):
-    name: str
+    name: str = Field(..., max_length=255)
 
 
 @router.patch("/{file_id}")
@@ -82,7 +85,7 @@ async def rename(file_id: int, body: RenameBody, admin=Depends(admin_user)):
 
 
 class UrlBody(BaseModel):
-    url: str
+    url: str = Field(..., max_length=2048)
 
 
 @router.post("/url", status_code=202)
