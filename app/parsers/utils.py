@@ -2,13 +2,14 @@ import csv
 import io
 import os
 import re
+import shutil
 import zipfile
 
+from app.core.config import settings
 from app.parsers.text import detect_encoding
 
 DELIMITERS = ",;\t|"
 KEY_VALUE = re.compile(r"^\s*([^:=\n]{1,40}?)\s*[:=]\s*(.+?)\s*$")
-MAX_CONTAINER_BYTES = 1024 * 1024 * 1024
 MAX_CONTAINER_ENTRIES = 2000
 MAX_CONTAINER_RATIO = 200
 RATIO_MIN_BYTES = 20 * 1024 * 1024
@@ -16,11 +17,12 @@ RATIO_MIN_BYTES = 20 * 1024 * 1024
 
 def check_zip_container(
     path: str,
-    max_bytes: int = MAX_CONTAINER_BYTES,
     max_entries: int = MAX_CONTAINER_ENTRIES,
     max_ratio: int = MAX_CONTAINER_RATIO,
 ):
     archive_size = max(1, os.path.getsize(path)) if path and os.path.exists(path) else 1
+    folder = os.path.dirname(path) or "."
+    avail = max(0, shutil.disk_usage(folder).free - settings.min_free_disk_bytes)
     try:
         with zipfile.ZipFile(path) as zf:
             infos = zf.infolist()
@@ -32,13 +34,11 @@ def check_zip_container(
     for info in infos:
         fsize = max(0, info.file_size or 0)
         csize = max(1, info.compress_size or 1)
-        if fsize > max_bytes:
-            raise ValueError("Document container member exceeds maximum allowed size")
         if fsize > RATIO_MIN_BYTES and fsize / csize > max_ratio:
             raise ValueError("Suspicious compression ratio in document container")
         total += fsize
-        if total > max_bytes:
-            raise ValueError("Document container exceeds maximum uncompressed size")
+        if total > avail:
+            raise ValueError("Not enough free disk space to unpack document container")
     if total > RATIO_MIN_BYTES and total / archive_size > max_ratio:
         raise ValueError("Suspicious compression ratio in document container")
 

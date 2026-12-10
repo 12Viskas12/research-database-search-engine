@@ -41,7 +41,6 @@ async def collect(path, name, members, skipped, folders, depth=0, budget=None):
     if budget is None:
         root_size = max(1, os.path.getsize(path)) if path and os.path.exists(path) else 1
         budget = {
-            "bytes_left": archive_service.MAX_ARCHIVE_BYTES,
             "entries_left": archive_service.MAX_ARCHIVE_ENTRIES,
             "root_size": root_size,
             "total_extracted": 0,

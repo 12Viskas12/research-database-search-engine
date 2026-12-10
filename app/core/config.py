@@ -20,8 +20,7 @@ class Settings(BaseSettings):
     session_days: int = 14
     invite_hours: int = 72
     cookie_secure: bool = False
-    max_upload_bytes: int = 2 * 1024**3
-    max_archive_bytes: int = 4 * 1024**3
+    min_free_disk_bytes: int = 5 * 1024**3
     max_archive_entries: int = 5000
     max_archive_ratio: int = 200
 

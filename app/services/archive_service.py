@@ -17,10 +17,10 @@ from app.parsers.factory import PARSERS
 CHUNK = 1024 * 1024
 MAX_NAME = 255
 MAX_ARCHIVE_ENTRIES = int(os.getenv("MAX_ARCHIVE_ENTRIES", str(settings.max_archive_entries)))
-MAX_ARCHIVE_BYTES = int(os.getenv("MAX_ARCHIVE_BYTES", str(settings.max_archive_bytes)))
+MIN_FREE_DISK_BYTES = int(os.getenv("MIN_FREE_DISK_BYTES", str(settings.min_free_disk_bytes)))
 MAX_ARCHIVE_RATIO = int(os.getenv("MAX_ARCHIVE_RATIO", str(settings.max_archive_ratio)))
 RATIO_THRESHOLD_BYTES = 50 * 1024 * 1024
-TOOL_TIMEOUT = 180
+TOOL_TIMEOUT = 1800
 TAR_SUFFIXES = (".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tbz", ".tar.xz", ".txz", ".tar")
 SINGLE = {".gz": gzip.open, ".bz2": bz2.open, ".xz": lzma.open}
 ZIP_SUFFIXES = (".zip", ".zipx", ".cbz", ".jar", ".war")
@@ -51,6 +51,18 @@ TOOLS = (
 
 class ArchiveError(Exception):
     pass
+
+
+def available_disk_bytes(path):
+    target = path if os.path.isdir(path) else (os.path.dirname(path) or ".")
+    if not os.path.exists(target):
+        target = settings.upload_dir if os.path.exists(settings.upload_dir) else "/"
+    return max(0, shutil.disk_usage(target).free - MIN_FREE_DISK_BYTES)
+
+
+def ensure_disk_space(path, needed=0):
+    if available_disk_bytes(path) <= needed:
+        raise ArchiveError("Not enough free disk space on the server to extract archive")
 
 
 def check_ratio(extracted_bytes, compressed_bytes):
@@ -155,11 +167,10 @@ class Entry:
 
 
 class Reader:
-    def __init__(self, path, name, stack, max_bytes=MAX_ARCHIVE_BYTES, max_entries=MAX_ARCHIVE_ENTRIES):
+    def __init__(self, path, name, stack, max_entries=MAX_ARCHIVE_ENTRIES):
         self.path = path
         self.name = name
         self.stack = stack
-        self.max_bytes = max_bytes
         self.max_entries = max_entries
         self.archive_size = max(1, os.path.getsize(path)) if path and os.path.exists(path) else 1
 
@@ -177,20 +188,19 @@ class ZipReader(Reader):
         if len(all_infos) > self.max_entries:
             raise ArchiveError(f"Archive contains too many entries (limit {self.max_entries})")
         infos = [i for i in all_infos if not i.is_dir()]
+        avail = available_disk_bytes(self.path)
         total_declared = 0
         for info in infos:
             fsize = max(0, info.file_size or 0)
             csize = max(1, info.compress_size or 1)
-            if fsize > self.max_bytes:
-                raise ArchiveError("Archive member exceeds maximum extracted size")
             check_ratio(fsize, csize)
             total_declared += fsize
-            if total_declared > self.max_bytes:
-                raise ArchiveError("Archive exceeds maximum extracted size")
+            if total_declared > avail:
+                raise ArchiveError("Not enough free disk space on the server to extract archive")
         check_ratio(total_declared, self.archive_size)
         if any(i.compress_type not in (0, 8, 12, 14) for i in infos):
             yield from ToolReader(
-                self.path, self.name, self.stack, self.max_bytes, self.max_entries
+                self.path, self.name, self.stack, self.max_entries
             ).entries()
             return
         for info in infos:
@@ -205,17 +215,16 @@ class TarReader(Reader):
             raise ArchiveError("Corrupted TAR archive")
         scanned = 0
         total_declared = 0
+        avail = available_disk_bytes(self.path)
         for member in tf:
             scanned += 1
             if scanned > self.max_entries:
                 raise ArchiveError(f"Archive contains too many entries (limit {self.max_entries})")
             if member.isfile():
                 msize = max(0, member.size or 0)
-                if msize > self.max_bytes:
-                    raise ArchiveError("Archive member exceeds maximum extracted size")
                 total_declared += msize
-                if total_declared > self.max_bytes:
-                    raise ArchiveError("Archive exceeds maximum extracted size")
+                if total_declared > avail:
+                    raise ArchiveError("Not enough free disk space on the server to extract archive")
                 check_ratio(total_declared, self.archive_size)
                 yield Entry(member.name, lambda m=member: tf.extractfile(m))
 
@@ -238,6 +247,7 @@ class SevenZipReader(Reader):
         tmp = os.path.join(os.path.dirname(self.path), f"x{uuid.uuid4().hex}")
         os.makedirs(tmp)
         self.stack.callback(shutil.rmtree, tmp, True)
+        avail = available_disk_bytes(tmp)
         try:
             with py7zr.SevenZipFile(self.path) as z:
                 if z.needs_password():
@@ -255,8 +265,8 @@ class SevenZipReader(Reader):
                         c_size = max(1, info.compressed or self.archive_size)
                         check_ratio(u_size, c_size)
                         total_uncompressed += u_size
-                        if total_uncompressed > self.max_bytes:
-                            raise ArchiveError("Archive exceeds maximum extracted size")
+                        if total_uncompressed > avail:
+                            raise ArchiveError("Not enough free disk space on the server to extract archive")
                 check_ratio(total_uncompressed, self.archive_size)
                 z.extractall(path=tmp)
         except ArchiveError:
@@ -275,8 +285,7 @@ class SevenZipReader(Reader):
                 if actual_files > self.max_entries:
                     raise ArchiveError(f"Archive contains too many entries (limit {self.max_entries})")
                 actual_bytes += os.path.getsize(full)
-                if actual_bytes > self.max_bytes:
-                    raise ArchiveError("Archive exceeds maximum extracted size")
+                ensure_disk_space(tmp)
                 check_ratio(actual_bytes, self.archive_size)
                 yield Entry(os.path.relpath(full, tmp), lambda p=full: open(p, "rb"))
 
@@ -286,6 +295,8 @@ class ToolReader(Reader):
         tmp = os.path.join(os.path.dirname(self.path), f"x{uuid.uuid4().hex}")
         os.makedirs(tmp)
         self.stack.callback(shutil.rmtree, tmp, True)
+        ensure_disk_space(tmp)
+        avail = available_disk_bytes(tmp)
         tried = False
         error = ""
         for tool, build in TOOLS:
@@ -301,7 +312,7 @@ class ToolReader(Reader):
                     text=True,
                     errors="replace",
                     timeout=TOOL_TIMEOUT,
-                    preexec_fn=lambda: _set_tool_limits(self.max_bytes),
+                    preexec_fn=lambda: _set_tool_limits(avail),
                 )
             except subprocess.TimeoutExpired:
                 shutil.rmtree(tmp, True)
@@ -330,8 +341,7 @@ class ToolReader(Reader):
                 if actual_files > self.max_entries:
                     raise ArchiveError(f"Archive contains too many entries (limit {self.max_entries})")
                 actual_bytes += os.path.getsize(full)
-                if actual_bytes > self.max_bytes:
-                    raise ArchiveError("Archive exceeds maximum extracted size")
+                ensure_disk_space(tmp)
                 check_ratio(actual_bytes, self.archive_size)
                 yield Entry(os.path.relpath(full, tmp), lambda p=full: open(p, "rb"))
 
@@ -345,16 +355,15 @@ READERS = {
 }
 
 
-def write_member(entry, dest_dir, ext, max_bytes=MAX_ARCHIVE_BYTES, archive_size=1, prev_extracted=0):
+def write_member(entry, dest_dir, ext, archive_size=1, prev_extracted=0):
     target = os.path.join(dest_dir, f"{uuid.uuid4().hex}{ext}")
     digest = hashlib.sha256()
     written = 0
     try:
         with entry.opener() as src, open(target, "wb") as out:
             while chunk := src.read(CHUNK):
+                ensure_disk_space(dest_dir, len(chunk))
                 written += len(chunk)
-                if written > max_bytes:
-                    raise ArchiveError("Archive exceeds maximum extracted size")
                 check_ratio(prev_extracted + written, archive_size)
                 digest.update(chunk)
                 out.write(chunk)
@@ -378,23 +387,21 @@ def extract(path, name, dest_dir, kind=None, budget=None):
     if kind is None:
         raise ArchiveError("Not a supported archive")
     os.makedirs(dest_dir, exist_ok=True)
+    ensure_disk_space(dest_dir)
     archive_size = max(1, os.path.getsize(path)) if path and os.path.exists(path) else 1
     if budget is None:
         budget = {
-            "bytes_left": MAX_ARCHIVE_BYTES,
             "entries_left": MAX_ARCHIVE_ENTRIES,
             "root_size": archive_size,
             "total_extracted": 0,
         }
     if budget["entries_left"] <= 0:
         raise ArchiveError(f"Archive contains too many entries (limit {MAX_ARCHIVE_ENTRIES})")
-    if budget["bytes_left"] <= 0:
-        raise ArchiveError("Archive exceeds maximum extracted size")
     members, skipped = [], []
     with ExitStack() as stack:
         try:
             reader = READERS[kind](
-                path, name, stack, max_bytes=budget["bytes_left"], max_entries=budget["entries_left"]
+                path, name, stack, max_entries=budget["entries_left"]
             )
             for entry in reader.entries():
                 budget["entries_left"] -= 1
@@ -416,11 +423,9 @@ def extract(path, name, dest_dir, kind=None, budget=None):
                     entry,
                     dest_dir,
                     ext,
-                    max_bytes=budget["bytes_left"],
                     archive_size=min(archive_size, budget["root_size"]),
                     prev_extracted=budget["total_extracted"],
                 )
-                budget["bytes_left"] -= written
                 budget["total_extracted"] += written
                 members.append({"name": rel, "path": target, "sha256": sha})
         except Exception:

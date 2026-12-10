@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import os
 import re
+import shutil
 import uuid
 
 import aiofiles
@@ -25,16 +26,18 @@ async def upload(file: UploadFile = File(...), admin=Depends(admin_user)):
     if not re.fullmatch(r"\.[a-z0-9]{1,8}", ext):
         ext = ""
     os.makedirs(settings.upload_dir, exist_ok=True)
+    if shutil.disk_usage(settings.upload_dir).free <= settings.min_free_disk_bytes:
+        raise HTTPException(507, "Not enough free disk space on the server")
     path = os.path.join(settings.upload_dir, f"{uuid.uuid4().hex}{ext}")
     digest = hashlib.sha256()
     total_bytes = 0
-    max_bytes = settings.max_upload_bytes
+    min_free = settings.min_free_disk_bytes
     try:
         async with aiofiles.open(path, "wb") as out:
             while chunk := await file.read(1024 * 1024):
+                if shutil.disk_usage(settings.upload_dir).free - len(chunk) <= min_free:
+                    raise HTTPException(507, "Not enough free disk space on the server")
                 total_bytes += len(chunk)
-                if total_bytes > max_bytes:
-                    raise HTTPException(413, "File exceeds maximum allowed upload size")
                 digest.update(chunk)
                 await out.write(chunk)
     except Exception:

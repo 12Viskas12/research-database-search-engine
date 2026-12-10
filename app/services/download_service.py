@@ -3,6 +3,7 @@ import http.client
 import ipaddress
 import os
 import re
+import shutil
 import socket
 import ssl
 import time
@@ -18,7 +19,7 @@ from app.db import database
 CHUNK = 1024 * 1024
 MAX_REDIRECTS = 8
 TIMEOUT = 30
-MAX_DOWNLOAD_SECONDS = 3600
+MAX_DOWNLOAD_SECONDS = 21600
 AGENT = "Mozilla/5.0 (compatible; viskas-fetch)"
 
 
@@ -138,20 +139,22 @@ def fetch(url, dest_dir, on_progress):
     opener = urllib.request.build_opener(SafeHTTPHandler, SafeHTTPSHandler, Redirects)
     request = urllib.request.Request(url, headers={"User-Agent": AGENT})
     os.makedirs(dest_dir, exist_ok=True)
+    min_free = settings.min_free_disk_bytes
+    if shutil.disk_usage(dest_dir).free <= min_free:
+        raise DownloadError("Not enough free disk space on the server")
     tmp = os.path.join(dest_dir, f"{uuid.uuid4().hex}.part")
-    max_bytes = settings.max_upload_bytes
     started = time.monotonic()
     try:
         with opener.open(request, timeout=TIMEOUT) as response, open(tmp, "wb") as out:
             name = clean_name(filename_from(response, url))
             total = int(response.headers.get("Content-Length") or 0)
-            if total > max_bytes:
-                raise DownloadError("Remote file exceeds maximum allowed size")
+            if total > 0 and shutil.disk_usage(dest_dir).free - total <= min_free:
+                raise DownloadError("Not enough free disk space for remote file")
             done = 0
             while chunk := response.read(CHUNK):
+                if shutil.disk_usage(dest_dir).free - len(chunk) <= min_free:
+                    raise DownloadError("Not enough free disk space on the server")
                 done += len(chunk)
-                if done > max_bytes:
-                    raise DownloadError("Remote file exceeds maximum allowed size")
                 if time.monotonic() - started > MAX_DOWNLOAD_SECONDS:
                     raise DownloadError("Download timed out")
                 out.write(chunk)
