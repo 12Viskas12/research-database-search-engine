@@ -18,6 +18,7 @@ BYTES_PER_ROW = 60
 MIN_PER_WORKER = 25000
 RECHECK = 2
 VOCAB_FLUSH_WORDS = 150_000
+MAX_SEARCH_TEXT = 250_000
 
 
 def _build(file_id, rows):
@@ -26,6 +27,8 @@ def _build(file_id, rows):
     for data in cleaned:
         extra = normalize.index_extra(data.values())
         text = " ".join((*data.values(), extra)).strip() if extra else " ".join(data.values())
+        if len(text) > MAX_SEARCH_TEXT:
+            text = text[:MAX_SEARCH_TEXT]
         records.append((file_id, data, text))
     return records
 

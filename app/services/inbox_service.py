@@ -35,11 +35,11 @@ def park(path, folder):
 def candidates(base):
     now = time.time()
     for entry in sorted(os.scandir(base), key=lambda e: e.name):
-        if not entry.is_file() or entry.name.startswith("."):
+        if entry.is_symlink() or not entry.is_file(follow_symlinks=False) or entry.name.startswith("."):
             continue
         if entry.name.lower().endswith(SKIP_SUFFIX):
             continue
-        if now - entry.stat().st_mtime < STABLE_SECONDS:
+        if now - entry.stat(follow_symlinks=False).st_mtime < STABLE_SECONDS:
             continue
         yield entry.path, entry.name
 

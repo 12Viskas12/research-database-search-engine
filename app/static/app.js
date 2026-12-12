@@ -608,7 +608,10 @@ $("export").addEventListener("click", () => {
 });
 
 function csvCell(value) {
-  const text = String(value ?? "");
+  let text = String(value ?? "");
+  if (/^[=+\-@\t\r]/.test(text) && !/^[+-]?\d+(?:[.,]\d+)?$/.test(text)) {
+    text = `'${text}`;
+  }
   return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
@@ -1369,17 +1372,19 @@ async function loadUsers() {
         loadUsers();
       });
       side.append(select);
-      side.append(
-        button(t("password_btn"), "mini", async () => {
-          const answer = prompt(t("new_password_q"), "");
-          if (answer === null) return;
-          const data = await act(`/api/admin/users/${u.id}/password`, {
-            method: "POST",
-            json: { password: answer || null },
-          });
-          if (data) prompt(t("new_password_show"), data.password);
-        })
-      );
+      if (!locked) {
+        side.append(
+          button(t("password_btn"), "mini", async () => {
+            const answer = prompt(t("new_password_q"), "");
+            if (answer === null) return;
+            const data = await act(`/api/admin/users/${u.id}/password`, {
+              method: "POST",
+              json: { password: answer || null },
+            });
+            if (data) prompt(t("new_password_show"), data.password);
+          })
+        );
+      }
       if (!locked && !staff) {
         side.append(
           button(t(u.blocked ? "unblock" : "block"), "mini", async () => {
@@ -1763,3 +1768,24 @@ function setupThemes() {
 }
 
 setupThemes();
+
+
+async function loadFurryImages() {
+  try {
+    const res = await fetch("/api/furry");
+    if (!res.ok) return;
+    const list = await res.json();
+    if (!list.length) return;
+    const pool = [...list].sort(() => Math.random() - 0.5);
+    const art = document.querySelectorAll(".furry-art img");
+    art.forEach((img, i) => {
+      img.src = pool[i % pool.length];
+    });
+    const corner = document.querySelector(".furry-corner");
+    if (corner) corner.src = pool[art.length % pool.length];
+  } catch {
+    return;
+  }
+}
+
+loadFurryImages();

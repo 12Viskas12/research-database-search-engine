@@ -6,7 +6,7 @@ import time
 from app.core.config import settings
 from app.services.auth_service import AuthError
 
-NAME = re.compile(r"search-[\w.-]+\.sql\.gz")
+NAME = re.compile(r"^search-[A-Za-z0-9_.-]+\.sql\.gz$", re.ASCII)
 
 
 def folder():
@@ -16,7 +16,10 @@ def folder():
 def valid_name(name):
     if not NAME.fullmatch(name or "") or ".." in name:
         raise AuthError("Invalid backup name")
-    path = os.path.join(folder(), name)
+    base = os.path.realpath(folder())
+    path = os.path.join(base, name)
+    if os.path.islink(path) or not os.path.realpath(path).startswith(base + os.sep):
+        raise AuthError("Invalid backup name")
     if not os.path.isfile(path):
         raise AuthError("Backup not found", 404)
     return path
@@ -28,8 +31,12 @@ def listing():
         return {"items": [], "status": None}
     items = []
     for entry in os.scandir(base):
-        if entry.is_file() and NAME.fullmatch(entry.name):
-            stat = entry.stat()
+        if (
+            not entry.is_symlink()
+            and entry.is_file(follow_symlinks=False)
+            and NAME.fullmatch(entry.name)
+        ):
+            stat = entry.stat(follow_symlinks=False)
             items.append({"name": entry.name, "size": stat.st_size, "at": stat.st_mtime})
     items.sort(key=lambda i: i["at"], reverse=True)
     status = None

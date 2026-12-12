@@ -4,7 +4,7 @@ from app.db import database
 from app.services import compression_service, normalize
 
 WORD = compression_service.WORD
-EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63})+")
 MAX_GROUP = 20
 MAX_KEY_HITS = 20
 MAX_TOKENS = 60
@@ -22,15 +22,16 @@ def record_keys(data):
     for value in data.values():
         if isinstance(value, bool) or not isinstance(value, (str, int, float)):
             continue
-        text = str(value)
+        text = str(value)[:2000]
         for match in normalize.PHONE.finditer(text):
             key = normalize.phone_key(match.group(0))
             if key:
                 digits = re.sub(r"\D", "", match.group(0))
                 keys.setdefault("p:" + key, set()).update({key, digits})
-        for match in EMAIL.finditer(text):
-            email = match.group(0).lower()
-            keys.setdefault("e:" + email, set()).add(email)
+        if "@" in text:
+            for match in EMAIL.finditer(text):
+                email = match.group(0).lower()
+                keys.setdefault("e:" + email, set()).add(email)
     return keys
 
 
@@ -138,6 +139,7 @@ async def link(items):
             keys.setdefault(key, set()).update(tokens)
     async with database.get_pool().acquire() as conn:
         async with conn.transaction(isolation="repeatable_read", readonly=True):
+            await conn.execute("SET LOCAL statement_timeout = '10s'")
             known = {item["id"] for item in items}
             related = await fetch_related(conn, keys, known) if keys else []
             ids = {n["file_id"] for n in list(items) + related}

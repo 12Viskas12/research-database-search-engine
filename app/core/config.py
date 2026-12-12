@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     session_days: int = 14
     invite_hours: int = 72
     cookie_secure: bool = False
+    min_free_disk_bytes: int = 5 * 1024**3
+    max_archive_entries: int = 5000
+    max_archive_ratio: int = 200
 
 
 settings = Settings()

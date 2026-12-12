@@ -2,28 +2,39 @@ from collections import Counter
 from lxml import etree
 from app.parsers.base import BaseParser
 
+MAX_XML_DEPTH = 32
+MAX_XML_FIELDS = 200
+MAX_FLAT_XML_BYTES = 50 * 1024 * 1024
+
 
 def strip_ns(tag: str) -> str:
     return tag.rsplit("}", 1)[-1] if "}" in tag else tag
 
 
-def flatten_xml(elem, prefix: str = "") -> dict:
-    out = {}
+def flatten_xml(elem, prefix: str = "", depth: int = 0, out: dict | None = None) -> dict:
+    if out is None:
+        out = {}
+    if depth > MAX_XML_DEPTH or len(out) >= MAX_XML_FIELDS:
+        return out
     for k, v in elem.attrib.items():
+        if len(out) >= MAX_XML_FIELDS:
+            break
         attr_name = f"{prefix}.@{strip_ns(k)}" if prefix else f"@{strip_ns(k)}"
         out[attr_name] = v
 
     children = [c for c in elem if isinstance(c.tag, str)]
     if not children:
         text = (elem.text or "").strip()
-        if text or not out:
+        if (text or not out) and len(out) < MAX_XML_FIELDS:
             out[prefix or strip_ns(elem.tag)] = text
         return out
 
     for child in children:
+        if len(out) >= MAX_XML_FIELDS:
+            break
         tag = strip_ns(child.tag)
         next_prefix = f"{prefix}.{tag}" if prefix else tag
-        out.update(flatten_xml(child, next_prefix))
+        flatten_xml(child, next_prefix, depth + 1, out)
     return out
 
 
@@ -32,7 +43,15 @@ class XmlParser(BaseParser):
         """Сканирует начало XML и находит повторяющийся тег строки/записи."""
         counts = Counter()
         depth_map = {}
-        context = etree.iterparse(self.path, events=("start", "end"), recover=True)
+        context = etree.iterparse(
+            self.path,
+            events=("start", "end"),
+            recover=True,
+            resolve_entities=False,
+            no_network=True,
+            load_dtd=False,
+            huge_tree=False,
+        )
         scanned = 0
         depth = 0
         for event, elem in context:
@@ -40,6 +59,8 @@ class XmlParser(BaseParser):
                 continue
             if event == "start":
                 depth += 1
+                if depth > MAX_XML_DEPTH * 2:
+                    raise ValueError("XML nesting exceeds maximum allowed depth")
                 if depth >= 2:
                     counts[elem.tag] += 1
                     depth_map[elem.tag] = depth
@@ -61,7 +82,16 @@ class XmlParser(BaseParser):
     def parse(self):
         record_tag = self._detect_record_tag()
         if record_tag:
-            context = etree.iterparse(self.path, events=("end",), tag=record_tag, recover=True)
+            context = etree.iterparse(
+                self.path,
+                events=("end",),
+                tag=record_tag,
+                recover=True,
+                resolve_entities=False,
+                no_network=True,
+                load_dtd=False,
+                huge_tree=False,
+            )
             for _, elem in context:
                 row = flatten_xml(elem)
                 if any(v for v in row.values()):
@@ -72,8 +102,16 @@ class XmlParser(BaseParser):
                     del elem.getparent()[0]
             del context
         else:
-            # Если файл не содержит повторяющихся записей (плоский документ)
-            tree = etree.parse(self.path, parser=etree.XMLParser(recover=True))
+            if self.size > MAX_FLAT_XML_BYTES:
+                raise ValueError("Flat XML document is too large to load into memory")
+            parser = etree.XMLParser(
+                recover=True,
+                resolve_entities=False,
+                no_network=True,
+                load_dtd=False,
+                huge_tree=False,
+            )
+            tree = etree.parse(self.path, parser=parser)
             root = tree.getroot()
             if root is not None:
                 yield flatten_xml(root)

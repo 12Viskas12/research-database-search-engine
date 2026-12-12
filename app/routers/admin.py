@@ -118,7 +118,9 @@ async def set_role(user_id: int, body: RoleBody, admin=Depends(admin_user)):
 
 @router.post("/users/{user_id}/password")
 async def reset_password(user_id: int, body: PasswordBody, admin=Depends(admin_user)):
-    password = await auth_service.reset_password(user_id, body.password)
+    password = await auth_service.reset_password(
+        user_id, body.password, admin["id"], admin["role"]
+    )
     await audit_service.log(admin, "password_reset", user=user_id)
     return {"password": password}
 

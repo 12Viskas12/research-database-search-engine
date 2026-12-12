@@ -1,10 +1,11 @@
 import asyncio
 import csv
 import io
+import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.core.deps import current_user
 from app.services import auth_service, history_service, link_service, search_service
@@ -13,11 +14,21 @@ router = APIRouter(prefix="/api")
 
 EXPORT_MAX = 5000
 BULK_MAX = 100
+SAFE_NUM = re.compile(r"^[+-]?\d+(?:[.,]\d+)?$")
+
+
+def safe_csv_cell(value):
+    if value is None:
+        return ""
+    text = str(value)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r") and not SAFE_NUM.match(text):
+        return "'" + text
+    return text
 
 
 class BulkBody(BaseModel):
-    values: list[str]
-    files: str | None = None
+    values: list[str] = Field(..., max_length=200)
+    files: str | None = Field(default=None, max_length=500)
 
 
 def parse_files(value):
@@ -78,7 +89,7 @@ async def export(
     writer = csv.writer(out)
     writer.writerow(columns)
     for item in result["items"]:
-        writer.writerow([item["data"].get(c, "") for c in columns])
+        writer.writerow([safe_csv_cell(item["data"].get(c, "")) for c in columns])
     body = "\ufeff" + out.getvalue()
     return Response(
         body.encode("utf-8"),

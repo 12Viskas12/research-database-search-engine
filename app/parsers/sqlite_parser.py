@@ -25,10 +25,12 @@ class SqliteParser(BaseParser):
     def parse(self):
         con = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)
         try:
+            con.execute("PRAGMA trusted_schema = OFF")
+            con.execute("PRAGMA cell_size_check = ON")
             tables = [
                 r[0]
                 for r in con.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE '%VIRTUAL%'"
                 ).fetchall()
             ]
             total_tables = max(1, len(tables))

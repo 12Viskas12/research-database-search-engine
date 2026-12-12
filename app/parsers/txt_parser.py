@@ -1,6 +1,8 @@
-import duckdb
 from app.parsers.base import BaseParser
-from app.parsers.utils import KEY_VALUE, detect_delimiter, detect_encoding
+from app.parsers.utils import KEY_VALUE, detect_delimiter, detect_encoding, safe_duckdb_connect
+
+MAX_LINE_CHARS = 1024 * 1024
+MAX_BLOCK_KEYS = 200
 
 
 class TxtParser(BaseParser):
@@ -9,7 +11,7 @@ class TxtParser(BaseParser):
         head = []
         with open(self.path, encoding=enc, errors="replace") as f:
             for _ in range(200):
-                line = f.readline()
+                line = f.readline(MAX_LINE_CHARS)
                 if not line:
                     break
                 if line.strip():
@@ -38,13 +40,15 @@ class TxtParser(BaseParser):
         if mode == "csv":
             safe_path = self.path.replace("'", "''")
             sep = param.replace("'", "''")
-            con = duckdb.connect()
-            cursor = con.execute(f"SELECT * FROM read_csv('{safe_path}', delim='{sep}', auto_detect=true, ignore_errors=true)")
-            cols = [d[0] for d in cursor.description]
-            while rows := cursor.fetchmany(10_000):
-                for r in rows:
-                    yield dict(zip(cols, r))
-            con.close()
+            con = safe_duckdb_connect()
+            try:
+                cursor = con.execute(f"SELECT * FROM read_csv('{safe_path}', delim='{sep}', auto_detect=true, ignore_errors=true)")
+                cols = [d[0] for d in cursor.description]
+                while rows := cursor.fetchmany(10_000):
+                    for r in rows:
+                        yield dict(zip(cols, r))
+            finally:
+                con.close()
             return
 
         # Потоковое чтение без read_text() для гигантских логов и KV-файлов
@@ -52,7 +56,7 @@ class TxtParser(BaseParser):
             if mode == "kv":
                 yield from self._blocks(f)
             else:
-                for line in f:
+                while line := f.readline(MAX_LINE_CHARS):
                     line = line.strip()
                     if line:
                         yield {"text": line}
@@ -60,7 +64,7 @@ class TxtParser(BaseParser):
     def _blocks(self, file_obj):
         record = {}
         last = None
-        for line in file_obj:
+        while line := file_obj.readline(MAX_LINE_CHARS):
             if not line.strip():
                 if record:
                     yield record
@@ -70,8 +74,12 @@ class TxtParser(BaseParser):
             if m:
                 last = m.group(1)
                 record[last] = m.group(2)
+                if len(record) >= MAX_BLOCK_KEYS:
+                    yield record
+                    record, last = {}, None
             elif last:
-                record[last] = f"{record[last]} {line.strip()}"
+                if len(record[last]) < MAX_LINE_CHARS:
+                    record[last] = f"{record[last]} {line.strip()}"
             else:
                 record["text"] = line.strip()
         if record:

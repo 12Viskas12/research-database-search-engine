@@ -1,10 +1,9 @@
 import csv
-import sys
 
 from app.parsers.text import TextParser
 from app.parsers.utils import detect_delimiter
 
-csv.field_size_limit(min(sys.maxsize, 2**31 - 1))
+csv.field_size_limit(10 * 1024 * 1024)
 
 
 class CsvParser(TextParser):
