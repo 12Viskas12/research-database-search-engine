@@ -1763,3 +1763,24 @@ function setupThemes() {
 }
 
 setupThemes();
+
+
+async function loadFurryImages() {
+  try {
+    const res = await fetch("/api/furry");
+    if (!res.ok) return;
+    const list = await res.json();
+    if (!list.length) return;
+    const pool = [...list].sort(() => Math.random() - 0.5);
+    const art = document.querySelectorAll(".furry-art img");
+    art.forEach((img, i) => {
+      img.src = pool[i % pool.length];
+    });
+    const corner = document.querySelector(".furry-corner");
+    if (corner) corner.src = pool[art.length % pool.length];
+  } catch {
+    return;
+  }
+}
+
+loadFurryImages();
