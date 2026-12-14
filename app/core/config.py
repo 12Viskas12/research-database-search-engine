@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     bot_token: str = ""
     upload_dir: str = "/data/uploads"
     inbox_dir: str = "/data/inbox"
-    ingest_workers_max: int = 8
+    ingest_workers_max: int = 1
     backup_dir: str = "/backups"
     metrics_token: str = ""
     site_url: str = "http://localhost:8000"
