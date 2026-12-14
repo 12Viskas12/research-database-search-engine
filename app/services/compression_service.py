@@ -5,6 +5,7 @@ import hashlib
 import json
 import lzma
 import re
+import time
 import zlib
 
 from app.db import database
@@ -243,6 +244,22 @@ async def write_blocks(conn, file_id, rows, codec, total, progress):
             block["bloom"],
             block["payload"],
         )
+        if database.has_remote_data():
+            try:
+                await database.get_data_pool().execute(
+                    INSERT_BLOCK + " ON CONFLICT (file_id, block_no) DO UPDATE SET "
+                    "rows_count = EXCLUDED.rows_count, raw_size = EXCLUDED.raw_size, "
+                    "codec = EXCLUDED.codec, bloom = EXCLUDED.bloom, payload = EXCLUDED.payload",
+                    file_id,
+                    number,
+                    block["rows"],
+                    block["raw"],
+                    codec,
+                    block["bloom"],
+                    block["payload"],
+                )
+            except Exception:
+                pass
         number += 1
         stats["rows"] += block["rows"]
         stats["raw"] += block["raw"]
@@ -401,20 +418,49 @@ async def merge_files(target_id, source_ids, method="bz2"):
         raise
 
 
-MAX_SCAN_BLOCKS = 250
+MAX_SCAN_BLOCKS = 80
+MAX_LIKE_BLOCKS = 5
+PACKED_TIME_BUDGET = 1.5
+
+SEARCH_BLOOM = (
+    "SELECT file_id, block_no, codec, bloom FROM blocks "
+    "WHERE ($1::int[] IS NULL OR file_id = ANY($1)) ORDER BY file_id, block_no"
+)
+FETCH_PAYLOAD = (
+    "SELECT payload FROM blocks WHERE file_id = $1 AND block_no = $2"
+)
+
+
+async def _fetch_block_payload(conn, file_id, block_no):
+    if database.has_remote_data():
+        try:
+            payload = await database.get_data_pool().fetchval(
+                FETCH_PAYLOAD, file_id, block_no
+            )
+            if payload:
+                return payload
+        except Exception:
+            pass
+    return await conn.fetchval(FETCH_PAYLOAD, file_id, block_no)
 
 
 async def search_packed(conn, spec, files, limit):
     hits = []
     scanned = 0
-    async for block in conn.cursor(SEARCH_BLOCKS, files or None, prefetch=4):
+    cap = MAX_LIKE_BLOCKS if spec.get("mode") == "like" else MAX_SCAN_BLOCKS
+    deadline = time.monotonic() + PACKED_TIME_BUDGET
+    rows = await conn.fetch(SEARCH_BLOOM, files or None)
+    for block in rows:
         if not bloom_accepts(block["bloom"], spec):
             continue
-        scanned += 1
-        if scanned > MAX_SCAN_BLOCKS:
+        if time.monotonic() > deadline or scanned >= cap:
             break
+        scanned += 1
+        payload = await _fetch_block_payload(conn, block["file_id"], block["block_no"])
+        if not payload:
+            continue
         found = await asyncio.to_thread(
-            scan_block, block["payload"], block["codec"], spec
+            scan_block, payload, block["codec"], spec
         )
         for i, row in found:
             hits.append(

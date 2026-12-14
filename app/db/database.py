@@ -25,9 +25,17 @@ async def init_pool():
         settings.database_url, min_size=1, max_size=24, init=_init_conn
     )
     if settings.data_database_url:
-        _data_pool = await asyncpg.create_pool(
-            settings.data_database_url, min_size=1, max_size=16, init=_init_conn
-        )
+        try:
+            _data_pool = await asyncpg.create_pool(
+                settings.data_database_url,
+                min_size=1,
+                max_size=16,
+                timeout=4,
+                command_timeout=8,
+                init=_init_conn,
+            )
+        except Exception:
+            _data_pool = None
     async with _pool.acquire() as conn:
         await conn.execute("SELECT pg_advisory_lock(7351)")
         try:
@@ -74,10 +82,13 @@ async def hydrate_records(items):
     missing = [r["id"] for r in items if "id" in r and not r.get("data")]
     if not missing:
         return items
-    rows = await _data_pool.fetch(
-        "SELECT id, data FROM records_data WHERE id = ANY($1::bigint[])",
-        missing,
-    )
+    try:
+        rows = await _data_pool.fetch(
+            "SELECT id, data FROM records_data WHERE id = ANY($1::bigint[])",
+            missing,
+        )
+    except Exception:
+        return items
     by_id = {r["id"]: r["data"] for r in rows}
     for item in items:
         if not item.get("data") and item.get("id") in by_id:
