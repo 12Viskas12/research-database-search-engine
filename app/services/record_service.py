@@ -53,7 +53,8 @@ async def load(conn, record_id):
     row = await conn.fetchrow(GET, record_id)
     if row is None:
         raise AuthError("Record not found", 404)
-    return row
+    hydrated = await database.hydrate_records([dict(row)])
+    return hydrated[0]
 
 
 async def edit(admin, record_id, data):
@@ -62,7 +63,16 @@ async def edit(admin, record_id, data):
     text = search_text(data)
     async with database.get_pool().acquire() as conn:
         row = await load(conn, record_id)
-        await conn.execute(UPDATE, record_id, data, text)
+        local_data = {} if database.has_remote_data() else data
+        await conn.execute(UPDATE, record_id, local_data, text)
+    if database.has_remote_data():
+        await database.get_data_pool().execute(
+            "INSERT INTO records_data (id, file_id, data) VALUES ($1, $2, $3) "
+            "ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data",
+            record_id,
+            row["file_id"],
+            data,
+        )
     await vocab_service.add_texts([text])
     await audit_service.log(
         admin,
@@ -93,6 +103,10 @@ async def delete(admin, record_id):
             row = await load(conn, record_id)
             await conn.fetchval(DELETE, record_id)
             await conn.execute(DECREMENT, row["file_id"])
+    if database.has_remote_data():
+        await database.get_data_pool().execute(
+            "DELETE FROM records_data WHERE id = $1", record_id
+        )
     await audit_service.log(
         admin,
         "record_deleted",

@@ -6,6 +6,7 @@ from app.core.config import settings
 from app.db.db_models import MIGRATIONS
 
 _pool = None
+_data_pool = None
 
 
 def _dump(value):
@@ -19,10 +20,14 @@ async def _init_conn(conn):
 
 
 async def init_pool():
-    global _pool
+    global _pool, _data_pool
     _pool = await asyncpg.create_pool(
         settings.database_url, min_size=1, max_size=24, init=_init_conn
     )
+    if settings.data_database_url:
+        _data_pool = await asyncpg.create_pool(
+            settings.data_database_url, min_size=1, max_size=16, init=_init_conn
+        )
     async with _pool.acquire() as conn:
         await conn.execute("SELECT pg_advisory_lock(7351)")
         try:
@@ -55,8 +60,36 @@ def get_pool():
     return _pool
 
 
+def get_data_pool():
+    return _data_pool or _pool
+
+
+def has_remote_data():
+    return _data_pool is not None
+
+
+async def hydrate_records(items):
+    if not items or _data_pool is None:
+        return items
+    missing = [r["id"] for r in items if "id" in r and not r.get("data")]
+    if not missing:
+        return items
+    rows = await _data_pool.fetch(
+        "SELECT id, data FROM records_data WHERE id = ANY($1::bigint[])",
+        missing,
+    )
+    by_id = {r["id"]: r["data"] for r in rows}
+    for item in items:
+        if not item.get("data") and item.get("id") in by_id:
+            item["data"] = by_id[item["id"]]
+    return items
+
+
 async def close_pool():
-    global _pool
+    global _pool, _data_pool
+    if _data_pool is not None:
+        await _data_pool.close()
+        _data_pool = None
     if _pool is not None:
         await _pool.close()
         _pool = None

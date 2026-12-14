@@ -50,6 +50,14 @@ async def run_ingest(record):
         await database.set_file_status(file_id, "failed", error=str(e))
         raise
     await database.set_file_status(file_id, "done", rows_count=count)
+    if record.get("path") and os.path.exists(record["path"]):
+        try:
+            os.remove(record["path"])
+            await database.get_pool().execute(
+                "UPDATE files SET path = '' WHERE id = $1", file_id
+            )
+        except OSError:
+            pass
     config = await settings_service.autopack()
     if config["enabled"] and config["days"] == 0 and count > 0:
         await autopack(file_id, config["method"])
@@ -97,6 +105,13 @@ async def delete_file(ctx, file_id):
             async with conn.transaction():
                 await compression_service.lock(conn, [file_id])
                 await conn.execute("DELETE FROM files WHERE id = $1", file_id)
+        if database.has_remote_data():
+            await database.get_data_pool().execute(
+                "DELETE FROM records_data WHERE file_id = $1", file_id
+            )
+            await database.get_data_pool().execute(
+                "DELETE FROM blocks WHERE file_id = $1", file_id
+            )
     except Exception as e:
         await database.set_file_status(file_id, "failed", error=str(e))
         raise

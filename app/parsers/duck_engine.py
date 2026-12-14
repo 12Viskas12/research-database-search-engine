@@ -5,8 +5,8 @@ import duckdb
 class DuckIngestor:
     def __init__(self, pg_dsn: str, memory_limit: str = "", threads: int = 0):
         self.pg_dsn = pg_dsn
-        self.memory_limit = memory_limit or os.getenv("DUCKDB_MEMORY_LIMIT", "256MB")
-        self.threads = threads or int(os.getenv("DUCKDB_THREADS", "1"))
+        self.memory_limit = memory_limit or os.getenv("DUCKDB_MEMORY_LIMIT", "4GB")
+        self.threads = threads or int(os.getenv("DUCKDB_THREADS", "4"))
 
     def _connect(self) -> duckdb.DuckDBPyConnection:
         con = duckdb.connect(database=":memory:")

@@ -57,7 +57,7 @@ async def fetch_related(conn, keys, known):
     if tokens:
         query = " | ".join(quote(t) for t in tokens)
         rows = await conn.fetch(RELATED_SQL, query, RELATED_LIMIT)
-        found += [dict(r) for r in rows]
+        found += await database.hydrate_records([dict(r) for r in rows])
     sets = packed_sets(keys)
     if sets:
         spec = {"mode": "anyall", "sets": sets, "filters": []}
