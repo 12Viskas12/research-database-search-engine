@@ -37,15 +37,26 @@ MAGIC = (
     (b"\xfd7zXZ\x00", "single"),
 )
 TOOLS = (
-    ("unar", lambda exe, src, out: [exe, "-no-directory", "-quiet", "-no-recursion", "-output-directory", out, src]),
-    ("7zz", lambda exe, src, out: [exe, "x", "-y", "-p-", f"-o{out}", src]),
-    ("7z", lambda exe, src, out: [exe, "x", "-y", "-p-", f"-o{out}", src]),
-    ("bsdtar", lambda exe, src, out: [exe, "-xf", src, "-C", out]),
+    ("unar", lambda exe, src, out, pw: [exe, "-no-directory", "-quiet", "-no-recursion", *(["-password", pw] if pw else []), "-output-directory", out, src]),
+    ("7zz", lambda exe, src, out, pw: [exe, "x", "-y", f"-p{pw}" if pw else "-p-", f"-o{out}", src]),
+    ("7z", lambda exe, src, out, pw: [exe, "x", "-y", f"-p{pw}" if pw else "-p-", f"-o{out}", src]),
+    ("bsdtar", lambda exe, src, out, pw: [exe, "-xf", src, "-C", out]),
 )
 
 
 class ArchiveError(Exception):
     pass
+
+
+class PasswordRequired(ArchiveError):
+    def __init__(self, wrong=False):
+        super().__init__("Wrong password" if wrong else "Password required")
+        self.wrong = wrong
+
+
+def password_error(text):
+    lowered = text.lower()
+    return any(word in lowered for word in ("password", "passphrase", "encrypted", "decrypt"))
 
 
 def kind_of(name):
@@ -131,10 +142,11 @@ class Entry:
 
 
 class Reader:
-    def __init__(self, path, name, stack):
+    def __init__(self, path, name, stack, password=None):
         self.path = path
         self.name = name
         self.stack = stack
+        self.password = password
 
     def entries(self):
         raise NotImplementedError
@@ -148,10 +160,14 @@ class ZipReader(Reader):
             raise ArchiveError("Corrupted ZIP archive")
         infos = [i for i in zf.infolist() if not i.is_dir()]
         if any(i.compress_type not in (0, 8, 12, 14) for i in infos):
-            yield from ToolReader(self.path, self.name, self.stack).entries()
+            yield from ToolReader(self.path, self.name, self.stack, self.password).entries()
             return
+        if any(i.flag_bits & 1 for i in infos):
+            if not self.password:
+                raise PasswordRequired()
+            zf.setpassword(self.password.encode("utf-8"))
         for info in infos:
-            yield Entry(zip_name(info), lambda i=info: zf.open(i), bool(info.flag_bits & 1))
+            yield Entry(zip_name(info), lambda i=info: zf.open(i))
 
 
 class TarReader(Reader):
@@ -183,9 +199,9 @@ class SevenZipReader(Reader):
         os.makedirs(tmp)
         self.stack.callback(shutil.rmtree, tmp, True)
         try:
-            with py7zr.SevenZipFile(self.path) as z:
-                if z.needs_password():
-                    raise ArchiveError("The archive is password protected")
+            with py7zr.SevenZipFile(self.path, password=self.password or None) as z:
+                if z.needs_password() and not self.password:
+                    raise PasswordRequired()
                 info_list = z.list()
                 if len(info_list) > MAX_ARCHIVE_ENTRIES:
                     raise ArchiveError(f"Archive contains too many entries (limit {MAX_ARCHIVE_ENTRIES})")
@@ -202,6 +218,10 @@ class SevenZipReader(Reader):
         except ArchiveError:
             raise
         except Exception as e:
+            if "password" in type(e).__name__.lower() or password_error(str(e)):
+                raise PasswordRequired(wrong=bool(self.password))
+            if self.password and "crc" in (type(e).__name__ + str(e)).lower():
+                raise PasswordRequired(wrong=True)
             raise ArchiveError(f"Cannot read 7z archive: {e}")
         for root, _, files in os.walk(tmp):
             for name in files:
@@ -223,7 +243,7 @@ class ToolReader(Reader):
                 continue
             tried = True
             result = subprocess.run(
-                build(exe, self.path, tmp),
+                build(exe, self.path, tmp, self.password),
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
@@ -231,6 +251,9 @@ class ToolReader(Reader):
             )
             if result.returncode == 0 and any(files for _, _, files in os.walk(tmp)):
                 break
+            output = f"{result.stderr}\n{result.stdout}"
+            if password_error(output):
+                raise PasswordRequired(wrong=bool(self.password))
             error = (result.stderr or result.stdout).strip().splitlines()[-1:] or [""]
             error = error[0]
             shutil.rmtree(tmp, True)
@@ -238,8 +261,6 @@ class ToolReader(Reader):
         else:
             if not tried:
                 raise ArchiveError("No extraction tool installed on the server")
-            if "password" in error.lower() or "encrypted" in error.lower():
-                raise ArchiveError("The archive is password protected")
             raise ArchiveError(f"Cannot read archive: {error or 'unknown error'}")
         root = os.path.realpath(tmp)
         for base, _, files in os.walk(tmp):
@@ -286,7 +307,7 @@ def write_member(entry, dest_dir, ext, max_bytes=MAX_ARCHIVE_BYTES):
     return target, digest.hexdigest(), written
 
 
-def extract(path, name, dest_dir, kind=None):
+def extract(path, name, dest_dir, kind=None, password=None):
     kind = kind or detect(path, name)
     if kind is None:
         raise ArchiveError("Not a supported archive")
@@ -296,7 +317,7 @@ def extract(path, name, dest_dir, kind=None):
     entry_count = 0
     with ExitStack() as stack:
         try:
-            for entry in READERS[kind](path, name, stack).entries():
+            for entry in READERS[kind](path, name, stack, password).entries():
                 entry_count += 1
                 if entry_count > MAX_ARCHIVE_ENTRIES:
                     raise ArchiveError(f"Archive contains too many entries (limit {MAX_ARCHIVE_ENTRIES})")
@@ -304,9 +325,6 @@ def extract(path, name, dest_dir, kind=None):
                 parts = rel.split("/")
                 base = parts[-1] if rel else ""
                 if not base or base.startswith(".") or "__MACOSX" in parts:
-                    continue
-                if entry.encrypted:
-                    skipped.append({"name": rel, "reason": "Password protected"})
                     continue
                 ext = os.path.splitext(base)[1].lower()
                 if kind != "single" and ext not in PARSERS and kind_of(base) is None:
@@ -317,11 +335,15 @@ def extract(path, name, dest_dir, kind=None):
                 )
                 total_bytes += written
                 members.append({"name": rel, "path": target, "sha256": sha})
-        except Exception:
+        except Exception as e:
             for item in members:
                 try:
                     os.remove(item["path"])
                 except OSError:
                     pass
+            if password and kind == "zip" and not isinstance(e, PasswordRequired) and (
+                isinstance(e, RuntimeError) or "password" in str(e).lower() or "crc" in str(e).lower()
+            ):
+                raise PasswordRequired(wrong=True)
             raise
     return members, skipped

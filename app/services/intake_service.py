@@ -37,7 +37,7 @@ def remove(path):
         pass
 
 
-async def collect(path, name, members, skipped, folders, depth=0):
+async def collect(path, name, members, skipped, folders, depth=0, password=None):
     kind = await asyncio.to_thread(archive_service.detect, path, name)
     if kind is None or depth >= MAX_DEPTH:
         members.append((name, path))
@@ -45,23 +45,25 @@ async def collect(path, name, members, skipped, folders, depth=0):
     tmp = os.path.join(settings.upload_dir, f"x{uuid.uuid4().hex}")
     folders.append(tmp)
     try:
-        found, rejected = await asyncio.to_thread(archive_service.extract, path, name, tmp, kind)
+        found, rejected = await asyncio.to_thread(archive_service.extract, path, name, tmp, kind, password)
+    except archive_service.PasswordRequired:
+        raise
     except archive_service.ArchiveError as e:
         skipped.append({"name": name, "reason": str(e)})
         return
     skipped.extend({"name": f"{name}/{s['name']}", "reason": s["reason"]} for s in rejected)
     for member in found:
-        await collect(member["path"], member["name"], members, skipped, folders, depth + 1)
+        await collect(member["path"], member["name"], members, skipped, folders, depth + 1, password)
 
 
-async def expand(queue, file_id):
+async def expand(queue, file_id, password=None):
     record = await database.get_file(file_id)
     if record is None:
         return 0
     members, skipped, folders = [], [], []
     count = 0
     try:
-        await collect(record["path"], record["name"], members, skipped, folders)
+        await collect(record["path"], record["name"], members, skipped, folders, 0, password)
         if not members:
             reasons = "; ".join(f"{s['name']}: {s['reason']}" for s in skipped[:5])
             await database.set_file_status(file_id, "failed", error=reasons or "Nothing to load")
@@ -79,6 +81,9 @@ async def expand(queue, file_id):
         await database.set_file_status(file_id, "done", rows_count=count)
         await database.get_pool().execute("UPDATE files SET path = '' WHERE id = $1", file_id)
         await asyncio.to_thread(remove, record["path"])
+    except archive_service.PasswordRequired as e:
+        await database.set_file_status(file_id, "password", error=str(e))
+        return 0
     except Exception as e:
         await database.set_file_status(file_id, "failed", error=str(e))
         raise

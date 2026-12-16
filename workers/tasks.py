@@ -118,17 +118,17 @@ async def held(file_id):
                 await conn.fetchval(UNLOCK, INGEST_KEY, file_id)
 
 
-async def expand_and_pack(queue, file_id):
-    count = await intake_service.expand(queue, file_id)
+async def expand_and_pack(queue, file_id, password=None):
+    count = await intake_service.expand(queue, file_id, password)
     config = await settings_service.autopack()
     if count > 0 and config["enabled"] and config["days"] == 0:
         await autopack(file_id, config["method"])
 
 
-async def expand_archive(ctx, file_id):
+async def expand_archive(ctx, file_id, password=None):
     async with held(file_id) as taken:
         if taken:
-            await expand_and_pack(ctx["redis"], file_id)
+            await expand_and_pack(ctx["redis"], file_id, password)
 
 
 async def download_file(ctx, file_id, url):

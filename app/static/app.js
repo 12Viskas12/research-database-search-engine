@@ -817,10 +817,65 @@ function fileMeta(f) {
   return meta;
 }
 
+const passwordSkipped = new Set();
+let passwordOpen = false;
+
+function askPassword(file) {
+  if (passwordOpen) return;
+  passwordOpen = true;
+  const dialog = $("archive-pw-dialog");
+  const input = $("archive-pw-input");
+  const error = $("archive-pw-error");
+  $("archive-pw-name").textContent = file.name;
+  input.value = "";
+  error.hidden = file.error !== "Wrong password";
+  error.textContent = t("archive_pw_wrong");
+  const finish = () => {
+    passwordOpen = false;
+    $("archive-pw-form").onsubmit = null;
+    $("archive-pw-cancel").onclick = null;
+    dialog.onclose = null;
+  };
+  $("archive-pw-form").onsubmit = async (event) => {
+    event.preventDefault();
+    const value = input.value;
+    if (!value) return;
+    passwordSkipped.delete(file.id);
+    dialog.onclose = null;
+    dialog.close();
+    finish();
+    const res = await api(`/api/files/${file.id}/password`, { method: "POST", json: { password: value } });
+    if (!res.ok) toast(detail(res));
+    if (tab === "files") loadFiles();
+    startTracking();
+  };
+  $("archive-pw-cancel").onclick = () => dialog.close();
+  dialog.onclose = () => {
+    passwordSkipped.add(file.id);
+    finish();
+    if (tab === "files") loadFiles();
+  };
+  dialog.showModal();
+  input.focus();
+}
+
+function checkPasswords(files) {
+  if (passwordOpen) return;
+  const next = files.find((f) => f.status === "password" && !passwordSkipped.has(f.id));
+  if (next) askPassword(next);
+}
+
 function fileActions(node, f) {
   const actions = el("div", "toolbar actions");
   const current = () => node.file;
-  if (f.status === "done") {
+  if (f.status === "password") {
+    actions.append(
+      button(t("archive_pw_enter"), "link", () => {
+        passwordSkipped.delete(f.id);
+        askPassword(current());
+      })
+    );
+  } else if (f.status === "done") {
     const kind = f.packed ? "unpack" : "pack";
     actions.append(
       button(t(kind), "link", () => act(`/api/compress/files/${f.id}/${kind}`, { method: "POST" }, loadFiles)),
@@ -939,6 +994,7 @@ async function loadFiles() {
   const res = await api("/api/files");
   if (!res.ok) return;
   syncFiles(res.data);
+  checkPasswords(res.data);
   const stats = await api("/api/compress/stats");
   if (!stats.ok) return;
   const s = stats.data;
@@ -1095,6 +1151,14 @@ async function pollTransfers() {
     } else if (f.status === "failed") {
       x.phase = "error";
       x.error = f.error ? errorText(f.error) : t("status_failed");
+    } else if (f.status === "password") {
+      if (passwordSkipped.has(f.id)) {
+        x.phase = "error";
+        x.error = t("xfer_password");
+      } else {
+        x.server = 0;
+        checkPasswords([f]);
+      }
     } else if (f.status === "done") {
       x.phase = "done";
     } else {
@@ -1776,11 +1840,19 @@ async function loadFurryImages() {
     art.forEach((img, i) => {
       img.src = pool[i % pool.length];
     });
-    const corner = document.querySelector(".furry-corner");
-    if (corner) corner.src = pool[art.length % pool.length];
+    document.querySelectorAll(".furry-corner").forEach((img, i) => {
+      img.src = pool[(art.length + i) % pool.length];
+    });
   } catch {
     return;
   }
 }
+
+document.querySelectorAll(".furry-art img, .furry-corner").forEach((img) => {
+  const fallback = img.getAttribute("src");
+  img.addEventListener("error", () => {
+    if (img.getAttribute("src") !== fallback) img.src = fallback;
+  });
+});
 
 loadFurryImages();

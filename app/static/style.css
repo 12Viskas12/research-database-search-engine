@@ -1460,8 +1460,8 @@ html[data-theme="furry"] .furry-corner {
   position: fixed;
   left: 14px;
   bottom: 0;
-  width: 120px;
-  height: 120px;
+  width: 150px;
+  height: 150px;
   opacity: 0.95;
   pointer-events: none;
   z-index: 5;
@@ -1471,8 +1471,22 @@ html[data-theme="furry"] .furry-corner {
   transform: translateY(18%);
 }
 
+html[data-theme="furry"] .furry-corner.right {
+  left: auto;
+  right: 14px;
+}
+
 @media (max-width: 1250px) {
   html[data-theme="furry"] .furry-corner {
+    width: 96px;
+    height: 96px;
+    border-radius: 20px 20px 0 0;
+    pointer-events: none;
+  }
+}
+
+@media (max-width: 640px) {
+  html[data-theme="furry"] .furry-corner.right {
     display: none;
   }
 }

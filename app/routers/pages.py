@@ -9,9 +9,15 @@ templates = Jinja2Templates(
 )
 
 
+def version():
+    root = Path(__file__).resolve().parent.parent / "static"
+    stamps = [int(f.stat().st_mtime) for f in root.glob("*") if f.is_file()]
+    return max(stamps, default=0)
+
+
 @router.get("/", include_in_schema=False)
 async def index(request: Request):
-    return templates.TemplateResponse(request, "index.html")
+    return templates.TemplateResponse(request, "index.html", {"v": version()})
 
 
 FURRY_DIR = Path(__file__).resolve().parent.parent / "static" / "furry"
