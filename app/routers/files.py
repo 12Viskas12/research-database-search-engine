@@ -133,12 +133,32 @@ async def retry(file_id: int, admin=Depends(admin_user)):
     return {"id": file_id, "status": "pending"}
 
 
+class PasswordBody(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
+
+
+@router.post("/{file_id}/password", status_code=202)
+async def archive_password(file_id: int, body: PasswordBody, admin=Depends(admin_user)):
+    record = await database.get_file(file_id)
+    if record is None:
+        raise HTTPException(404, "File not found")
+    if record["status"] != "password":
+        raise HTTPException(409, "The file does not wait for a password")
+    if not record["path"] or not os.path.exists(record["path"]):
+        raise HTTPException(400, "The source file is gone, upload it again")
+    await database.set_file_status(file_id, "extracting")
+    redis = await get_redis()
+    await redis.enqueue_job("expand_archive", file_id, body.password)
+    await audit_service.log(admin, "file_password", file=file_id)
+    return {"id": file_id, "status": "extracting"}
+
+
 @router.delete("/{file_id}", status_code=202)
 async def delete(file_id: int, admin=Depends(admin_user)):
     record = await database.get_file(file_id)
     if record is None:
         raise HTTPException(404, "File not found")
-    if record["status"] not in ("done", "failed"):
+    if record["status"] not in ("done", "failed", "password"):
         raise HTTPException(409, "The file is being processed now")
     await database.set_file_status(file_id, "deleting")
     redis = await get_redis()
