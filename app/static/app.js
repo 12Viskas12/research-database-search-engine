@@ -1116,9 +1116,11 @@ function renderTransfers() {
 function sendFile(file, onProgress) {
   return new Promise((resolve) => {
     const form = new FormData();
-    form.append("file", file);
+    const parts = Array.isArray(file);
+    if (parts) file.forEach((part) => form.append("files", part));
+    else form.append("file", file);
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/files");
+    xhr.open("POST", parts ? "/api/volumes" : "/api/files");
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) onProgress(e.loaded, e.total);
     };
@@ -1212,6 +1214,27 @@ async function runUploads() {
   }
 }
 
+const VOLUME = /\.\d{3}$/;
+
+function groupVolumes(list) {
+  const groups = new Map();
+  const result = [];
+  for (const file of list) {
+    if (!VOLUME.test(file.name)) {
+      result.push([file]);
+      continue;
+    }
+    const base = file.name.replace(VOLUME, "").toLowerCase();
+    if (!groups.has(base)) {
+      const group = [];
+      groups.set(base, group);
+      result.push(group);
+    }
+    groups.get(base).push(file);
+  }
+  return result;
+}
+
 $("upload-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const input = $("file");
@@ -1219,15 +1242,16 @@ $("upload-form").addEventListener("submit", (e) => {
   input.value = "";
   if (!list.length) return;
   if (!transfers.some((x) => x.phase !== "done" && x.phase !== "error")) transfers.length = 0;
-  for (const file of list) {
+  for (const group of groupVolumes(list)) {
+    const file = group.length === 1 && !VOLUME.test(group[0].name) ? group[0] : group;
     transfers.push({
       key: `${Date.now()}-${transfers.length}`,
-      name: file.name,
+      name: Array.isArray(file) ? file[0].name.replace(VOLUME, "") : file.name,
       file,
       phase: "queued",
       pct: 0,
       loaded: 0,
-      total: file.size,
+      total: group.reduce((sum, part) => sum + part.size, 0),
       server: 0,
       fileId: null,
       error: "",
