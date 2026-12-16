@@ -12,7 +12,7 @@ from app.core import logs
 from app.core.config import settings
 from app.core.redis_client import close_redis, get_redis
 from app.db import database
-from app.routers import admin, auth, compress, files, pages, search
+from app.routers import admin, auth, compress, files, pages, search, volumes
 from app.services import auth_service, metrics_service, vocab_service
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -144,5 +144,6 @@ app.include_router(pages.router)
 app.include_router(auth.router)
 app.include_router(admin.router)
 app.include_router(files.router)
+app.include_router(volumes.router)
 app.include_router(compress.router)
 app.include_router(search.router)
