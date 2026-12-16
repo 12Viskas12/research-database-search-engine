@@ -128,29 +128,65 @@ def _serialize_batch(part):
 
 async def _insert_batch(part):
     rows = await asyncio.to_thread(_serialize_batch, part)
-    # Build tab-separated text for COPY FROM STDIN (text format).
-    # asyncpg copy_records_to_table uses BINARY protocol which has no jsonb encoder;
-    # copy_to_table with format="text" lets Postgres parse the JSON string as jsonb itself.
-    # Note: source must be a file-like object (io.BytesIO), not bare bytes (which asyncpg treats as a file path).
+    if not database.has_remote_data():
+        def _make_copy_data(rows):
+            buf = io.BytesIO()
+            for file_id, data_json, search_text in rows:
+                data_esc = data_json.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+                text_esc = search_text.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+                buf.write(f"{file_id}\t{data_esc}\t{text_esc}\n".encode("utf-8"))
+            buf.seek(0)
+            return buf
 
-    def _make_copy_data(rows):
-        buf = io.BytesIO()
-        for file_id, data_json, search_text in rows:
-            # Escape backslash/tab/newline for PostgreSQL COPY text format
-            data_esc = data_json.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
-            text_esc = search_text.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
-            buf.write(f"{file_id}\t{data_esc}\t{text_esc}\n".encode("utf-8"))
-        buf.seek(0)
-        return buf
+        copy_data = await asyncio.to_thread(_make_copy_data, rows)
+        async with database.get_pool().acquire() as conn:
+            async with conn.transaction():
+                await conn.execute("SET LOCAL synchronous_commit = off")
+                await conn.copy_to_table(
+                    "records",
+                    source=copy_data,
+                    columns=("file_id", "data", "search_text"),
+                    format="text",
+                    schema_name="public",
+                )
+        return
 
-    copy_data = await asyncio.to_thread(_make_copy_data, rows)
     async with database.get_pool().acquire() as conn:
+        id_rows = await conn.fetch(
+            "SELECT nextval('records_id_seq') AS id FROM generate_series(1, $1)",
+            len(rows),
+        )
+        ids = [r["id"] for r in id_rows]
+
+        def _make_split_buffers(ids, rows):
+            local_buf = io.BytesIO()
+            remote_buf = io.BytesIO()
+            for rec_id, (file_id, data_json, search_text) in zip(ids, rows):
+                data_esc = data_json.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+                text_esc = search_text.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+                local_buf.write(f"{rec_id}\t{file_id}\t{{}}\t{text_esc}\n".encode("utf-8"))
+                remote_buf.write(f"{rec_id}\t{file_id}\t{data_esc}\n".encode("utf-8"))
+            local_buf.seek(0)
+            remote_buf.seek(0)
+            return local_buf, remote_buf
+
+        local_buf, remote_buf = await asyncio.to_thread(_make_split_buffers, ids, rows)
+        async with database.get_data_pool().acquire() as dconn:
+            async with dconn.transaction():
+                await dconn.execute("SET LOCAL synchronous_commit = off")
+                await dconn.copy_to_table(
+                    "records_data",
+                    source=remote_buf,
+                    columns=("id", "file_id", "data"),
+                    format="text",
+                    schema_name="public",
+                )
         async with conn.transaction():
             await conn.execute("SET LOCAL synchronous_commit = off")
             await conn.copy_to_table(
                 "records",
-                source=copy_data,
-                columns=("file_id", "data", "search_text"),
+                source=local_buf,
+                columns=("id", "file_id", "data", "search_text"),
                 format="text",
                 schema_name="public",
             )
@@ -184,6 +220,10 @@ async def _worker(index, file_id, source, progress, governor, counter, vocab_buf
 async def ingest(file_id, parser):
     pool = database.get_pool()
     await pool.execute("DELETE FROM records WHERE file_id = $1", file_id)
+    if database.has_remote_data():
+        await database.get_data_pool().execute(
+            "DELETE FROM records_data WHERE file_id = $1", file_id
+        )
     source = Source(file_id, parser)
     cap = min(4, max(1, getattr(settings, "ingest_workers_max", 8)))
     size = getattr(parser, "size", 0)

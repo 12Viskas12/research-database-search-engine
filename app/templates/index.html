@@ -18,7 +18,7 @@
       }
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v={{ v }}">
 </head>
 <body>
   <header class="top">
@@ -51,10 +51,17 @@
       </div>
     </div>
   </header>
+  <img class="furry-corner" src="/static/furry/wolf.svg" alt="" aria-hidden="true">
+  <img class="furry-corner right" src="/static/furry/fox.svg" alt="" aria-hidden="true">
 
   <main>
     <section id="auth" class="auth" hidden>
       <div class="auth-card">
+        <div class="furry-art" aria-hidden="true">
+          <img src="/static/furry/fox.svg" alt="">
+          <img src="/static/furry/wolf.svg" alt="">
+          <img src="/static/furry/cat.svg" alt="">
+        </div>
         <h1 data-i18n="auth_title"></h1>
         <p class="lead" data-i18n="auth_lead"></p>
         <div class="seg">
@@ -283,7 +290,20 @@
     </form>
   </dialog>
 
-  <script src="/static/i18n.js"></script>
-  <script src="/static/app.js"></script>
+  <dialog id="archive-pw-dialog" class="dialog">
+    <form id="archive-pw-form" method="dialog">
+      <h3 data-i18n="archive_pw_title"></h3>
+      <p id="archive-pw-name" class="muted"></p>
+      <input id="archive-pw-input" type="password" autocomplete="off" required>
+      <p id="archive-pw-error" class="error" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" id="archive-pw-cancel" class="ghost" data-i18n="cancel"></button>
+        <button type="submit" data-i18n="archive_pw_open"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/static/i18n.js?v={{ v }}"></script>
+  <script src="/static/app.js?v={{ v }}"></script>
 </body>
 </html>

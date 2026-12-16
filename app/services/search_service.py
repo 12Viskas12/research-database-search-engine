@@ -280,6 +280,7 @@ async def search(raw, limit=20, offset=0, files=None, hidden=False):
                         marks = stage["marks"]
                         break
     page = items[offset : offset + limit]
+    page = await database.hydrate_records(page)
     return {"items": page, "more": len(items) > offset + limit, "marks": marks}
 
 
@@ -296,8 +297,9 @@ async def lucky():
     if random.random() * total < counts["live"]:
         row = await pool.fetchrow(LUCKY_LIVE) or await pool.fetchrow(LUCKY_LIVE_FIRST)
         if row:
-            return dict(row)
-    block = await pool.fetchrow(LUCKY_BLOCK)
+            hydrated = await database.hydrate_records([dict(row)])
+            return hydrated[0]
+    block = await database.get_data_pool().fetchrow(LUCKY_BLOCK)
     if block is None:
         return None
     rows = await asyncio.to_thread(
