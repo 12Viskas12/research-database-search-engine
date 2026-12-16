@@ -1,6 +1,7 @@
 import zipfile
 import xml.etree.ElementTree as ET
 from app.parsers.base import BaseParser
+from app.parsers.utils import check_zip_container
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
@@ -11,6 +12,7 @@ def text_of(element):
 
 class DocxParser(BaseParser):
     def parse(self):
+        check_zip_container(self.path)
         with zipfile.ZipFile(self.path) as z:
             with z.open("word/document.xml") as f:
                 in_table = False

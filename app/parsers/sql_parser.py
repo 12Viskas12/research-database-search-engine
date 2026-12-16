@@ -135,6 +135,10 @@ def read_insert_rows(text: str, pos: int):
     return rows
 
 
+MAX_STMT_CHARS = 16 * 1024 * 1024
+MAX_LINE_CHARS = 4 * 1024 * 1024
+
+
 class SqlParser(BaseParser):
     def _iter_statements(self):
         """Потоково читает SQL-выражения до ';' вне строковых литералов и COPY-блоки."""
@@ -143,10 +147,11 @@ class SqlParser(BaseParser):
             in_copy = False
             copy_meta = None
             buf = []
+            buf_len = 0
             in_string = False
             escape_next = False
 
-            for line in f:
+            while line := f.readline(MAX_LINE_CHARS):
                 if in_copy:
                     if line.rstrip("\r\n") == "\\.":
                         in_copy = False
@@ -161,6 +166,14 @@ class SqlParser(BaseParser):
                     continue
 
                 buf.append(line)
+                buf_len += len(line)
+                if buf_len > MAX_STMT_CHARS:
+                    buf.clear()
+                    buf_len = 0
+                    in_string = False
+                    escape_next = False
+                    continue
+
                 # Проверяем окончание SQL-инструкции с учетом кавычек
                 for ch in line:
                     if escape_next:
@@ -174,6 +187,7 @@ class SqlParser(BaseParser):
                     elif ch == ";" and not in_string:
                         stmt = "".join(buf).strip()
                         buf.clear()
+                        buf_len = 0
                         m_copy = COPY_RE.match(stmt)
                         if m_copy:
                             in_copy = True

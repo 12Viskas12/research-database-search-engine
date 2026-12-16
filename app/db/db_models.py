@@ -105,7 +105,6 @@ CREATE TABLE IF NOT EXISTS vocab (
 );
 
 CREATE INDEX IF NOT EXISTS vocab_trgm_idx ON vocab USING GIN (word gin_trgm_ops);
-CREATE INDEX IF NOT EXISTS records_trgm_idx ON records USING GIN (search_text gin_trgm_ops);
 
 CREATE TABLE IF NOT EXISTS audit_log (
     id BIGSERIAL PRIMARY KEY,

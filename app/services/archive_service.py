@@ -339,8 +339,7 @@ class ToolReader(Reader):
                 raise ArchiveError("Archive extraction timed out")
             if result.returncode == 0 and any(files for _, _, files in os.walk(tmp)):
                 break
-            output = f"{result.stderr}\n{result.stdout}"
-            if password_error(output):
+            if password_error(f"{result.stderr}\n{result.stdout}"):
                 raise PasswordRequired(wrong=bool(self.password))
             error = (result.stderr or result.stdout).strip().splitlines()[-1:] or [""]
             error = error[0]

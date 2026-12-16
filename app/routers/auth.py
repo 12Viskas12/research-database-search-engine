@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.core.config import settings
 from app.core.deps import COOKIE, current_user
@@ -9,19 +9,19 @@ router = APIRouter(prefix="/api/auth")
 
 
 class RegisterBody(BaseModel):
-    token: str
-    username: str
-    password: str
+    token: str = Field(..., max_length=64)
+    username: str = Field(..., max_length=64)
+    password: str = Field(..., max_length=128)
 
 
 class LoginBody(BaseModel):
-    username: str
-    password: str
+    username: str = Field(..., max_length=64)
+    password: str = Field(..., max_length=128)
 
 
 class PasswordBody(BaseModel):
-    current: str
-    new: str
+    current: str = Field(..., max_length=128)
+    new: str = Field(..., max_length=128)
 
 
 def set_cookie(response, session):
@@ -42,9 +42,12 @@ def client_ip(request):
 
 @router.post("/register", status_code=201)
 async def register(body: RegisterBody, request: Request, response: Response):
-    user, session = await auth_service.register(body.token, body.username, body.password)
+    ip = client_ip(request)
+    user, session = await auth_service.register(
+        body.token, body.username, body.password, ip
+    )
     set_cookie(response, session)
-    await audit_service.log(user, "register", role=user["role"], ip=client_ip(request))
+    await audit_service.log(user, "register", role=user["role"], ip=ip)
     return user
 
 
@@ -83,7 +86,7 @@ async def me(user=Depends(current_user)):
 @router.post("/password")
 async def password(body: PasswordBody, request: Request, user=Depends(current_user)):
     await auth_service.change_password(
-        user, body.current, body.new, request.cookies.get(COOKIE)
+        user, body.current, body.new, request.cookies.get(COOKIE), client_ip(request)
     )
     await audit_service.log(user, "password_changed")
     return {"ok": True}

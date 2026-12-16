@@ -1,6 +1,6 @@
 import re
 
-PHONE = re.compile(r"(?<!\w)\+?\d[\d\s().-]{7,}\d(?!\w)")
+PHONE = re.compile(r"(?<!\w)\+?\d[\d\s().-]{7,25}\d(?!\w)")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4}")
 SEPARATORS = re.compile(r"[+\s().-]")
 
@@ -22,13 +22,16 @@ def query_text(text):
     def swap(match):
         return phone_key(match.group(0)) or match.group(0)
 
-    return PHONE.sub(swap, text)
+    return PHONE.sub(swap, (text or "")[:1000])
 
 
 def index_extra(values):
     keys = []
     for value in values:
-        for match in PHONE.finditer(value):
+        if not isinstance(value, str):
+            continue
+        sample = value[:2000] if len(value) > 2000 else value
+        for match in PHONE.finditer(sample):
             key = phone_key(match.group(0))
             if key and key not in keys:
                 keys.append(key)

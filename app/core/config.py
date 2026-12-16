@@ -5,6 +5,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str = "postgresql://postgres:postgres@db:5432/search"
+    data_database_url: str = ""
     redis_url: str = "redis://redis:6379"
     bot_token: str = ""
     upload_dir: str = "/data/uploads"
@@ -20,6 +21,9 @@ class Settings(BaseSettings):
     session_days: int = 14
     invite_hours: int = 72
     cookie_secure: bool = False
+    min_free_disk_bytes: int = 5 * 1024**3
+    max_archive_entries: int = 5000
+    max_archive_ratio: int = 200
 
 
 settings = Settings()

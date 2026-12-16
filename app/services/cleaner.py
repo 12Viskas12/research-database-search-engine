@@ -33,6 +33,8 @@ class CleanerConfig:
     strip_html: bool = True
     normalize_columns: bool = True
     lowercase_values: bool = False
+    max_value_length: int = 10000
+    max_columns: int = 200
     null_values: set[str] = field(default_factory=lambda: set(NULL_LIKE))
     csv_encodings: tuple[str, ...] = ("utf-8-sig", "utf-8", "cp1251", "latin-1")
     xml_xpath: str | None = None
@@ -77,17 +79,21 @@ def clean_text(value, config: CleanerConfig | None = None):
         text = str(value)
     if not text or not text.strip():
         return None
+    if len(text) > config.max_value_length * 4:
+        text = text[: config.max_value_length * 4]
     if "&" in text:
         text = html.unescape(text)
     if config.strip_html and "<" in text:
         text = _TAG_RE.sub(" ", text)
     if not text.isascii():
         text = unicodedata.normalize("NFKC", text)
-    if not text.isprintable():
+    if not text.isprintable() or "\x00" in text:
         text = _CONTROL_RE.sub("", text)
     text = " ".join(text.split())
     if not text:
         return None
+    if len(text) > config.max_value_length:
+        text = text[: config.max_value_length]
     if config.lowercase_values:
         text = text.lower()
     if text.lower() in config.null_values:
@@ -98,7 +104,7 @@ def clean_text(value, config: CleanerConfig | None = None):
 def normalize_column_name(name: object) -> str:
     name = clean_text(name, CleanerConfig(strip_html=True)) or "column"
     name = name.lower()
-    name = re.sub(r"[^\w]+", "_", name, flags=re.UNICODE).strip("_")
+    name = re.sub(r"[^\w]+", "_", name, flags=re.UNICODE).strip("_")[:100]
     return name or "column"
 
 
@@ -163,6 +169,8 @@ def clean_rows(rows, config: CleanerConfig | None = None) -> list[dict[str, str]
             continue
         out: dict[str, str] = {}
         for k, v in raw.items():
+            if len(out) >= config.max_columns:
+                break
             norm_k = col_map.get(k)
             if norm_k is None:
                 base = normalize_column_name(k) if config.normalize_columns else str(k)
