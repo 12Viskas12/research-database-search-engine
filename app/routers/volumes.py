@@ -9,7 +9,7 @@ from app.core.deps import admin_user
 from app.core.redis_client import get_redis
 from app.db import database
 from app.services import archive_service, audit_service, download_service, intake_service
-from app.services.volume_service import VolumeError, order_parts
+from app.services.volume_service import VolumeError, order_parts, sevenzip_shortfall
 
 router = APIRouter(prefix="/api/volumes", dependencies=[Depends(admin_user)])
 
@@ -40,6 +40,14 @@ async def upload_volumes(files: list[UploadFile] = File(...), admin=Depends(admi
     if total == 0:
         os.remove(path)
         raise HTTPException(400, "Empty file")
+    missing = sevenzip_shortfall(path, total)
+    if missing:
+        os.remove(path)
+        raise HTTPException(
+            400,
+            f"The volumes are incomplete: about {missing // (1024 * 1024) + 1} MB are missing, "
+            f"upload the remaining parts together with the others",
+        )
     sha = digest.hexdigest()
     duplicate = await database.find_duplicate(sha)
     if duplicate:
