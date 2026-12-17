@@ -25,3 +25,16 @@ def order_parts(names):
             raise VolumeError(f"Volume {expected:03d} is missing")
     parsed.sort()
     return parsed[0][1], [name for _, _, name in parsed]
+
+
+def sevenzip_shortfall(path, actual):
+    try:
+        with open(path, "rb") as f:
+            head = f.read(32)
+    except OSError:
+        return 0
+    if len(head) < 32 or not head.startswith(b"7z\xbc\xaf\x27\x1c"):
+        return 0
+    offset = int.from_bytes(head[12:20], "little")
+    size = int.from_bytes(head[20:28], "little")
+    return max(0, 32 + offset + size - actual)
