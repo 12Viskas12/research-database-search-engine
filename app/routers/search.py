@@ -4,7 +4,7 @@ import io
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from app.core.deps import current_user
@@ -149,4 +149,4 @@ async def lucky(user=Depends(current_user)):
     item = await search_service.lucky()
     if item is None:
         raise HTTPException(404, "The database is empty")
-    return {"item": item, "quota": quota}
+    return JSONResponse({"item": item, "quota": quota}, headers={"Cache-Control": "no-store"})
