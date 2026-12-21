@@ -33,15 +33,9 @@ SELECT
 FROM files
 """
 
-LUCKY_LIVE = """
-SELECT id, file_id, data FROM records
-WHERE id >= (SELECT floor(random() * COALESCE(max(id), 0))::bigint + 1 FROM records)
-AND NOT hidden
-ORDER BY id LIMIT 1
-"""
-
-LUCKY_LIVE_FIRST = (
-    "SELECT id, file_id, data FROM records WHERE NOT hidden ORDER BY id LIMIT 1"
+LUCKY_SAMPLE_ROWS = 2000
+LUCKY_SAMPLE = (
+    "SELECT id, file_id, data FROM records TABLESAMPLE SYSTEM ($1::float8) WHERE NOT hidden"
 )
 
 LUCKY_BLOCK = """
@@ -172,7 +166,7 @@ def live_filters(q, params):
     parts = [f"r.hidden = ${len(params)}"]
     if q.files:
         params.append(q.files)
-        parts.append(f"r.file_id = ANY(${len(params)}::int[])")
+        parts.append(f"(r.file_id + 0) = ANY(${len(params)}::int[])")
     for key, value in q.filters:
         params.append(key)
         k = len(params)
@@ -295,10 +289,15 @@ async def lucky():
     if total <= 0:
         return None
     if random.random() * total < counts["live"]:
-        row = await pool.fetchrow(LUCKY_LIVE) or await pool.fetchrow(LUCKY_LIVE_FIRST)
-        if row:
-            hydrated = await database.hydrate_records([dict(row)])
-            return hydrated[0]
+        percent = min(100.0, max(0.0001, LUCKY_SAMPLE_ROWS * 100.0 / counts["live"]))
+        for _ in range(5):
+            rows = await pool.fetch(LUCKY_SAMPLE, percent)
+            if rows:
+                hydrated = await database.hydrate_records([dict(random.choice(rows))])
+                return hydrated[0]
+            if percent >= 100:
+                break
+            percent = min(100.0, percent * 10)
     block = await database.get_data_pool().fetchrow(LUCKY_BLOCK)
     if block is None:
         return None

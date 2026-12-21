@@ -292,20 +292,42 @@ function sourceTags(srcs) {
   return wrap;
 }
 
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(t("copied"));
+  } catch {
+    toast(t("err_generic"));
+  }
+}
+
 function fieldRows(records, marks, hide, tagged) {
   const rows = [];
   for (const [key, values] of mergeFields(records)) {
     if (hide && hide.has(key)) continue;
-    const row = el("div", "row");
-    row.append(el("b", "", `${key}: `));
-    [...values.values()].forEach((v, i) => {
-      if (i) row.append(" · ");
-      row.append(highlight(v.text, marks));
-      if (tagged) row.append(sourceTags(v.srcs));
-    });
-    rows.push(row);
+    const field = el("div", "field");
+    field.append(el("span", "field-key", key));
+    const box = el("div", "field-vals");
+    let long = false;
+    for (const v of values.values()) {
+      if (v.text.length > 70) long = true;
+      const val = el("span", "val");
+      val.title = t("click_copy");
+      val.append(highlight(v.text, marks));
+      val.addEventListener("click", () => copyText(v.text));
+      if (tagged) val.append(sourceTags(v.srcs));
+      box.append(val);
+    }
+    if (long) field.classList.add("wide");
+    field.append(box);
+    rows.push(field);
   }
   return rows;
+}
+
+function initialOf(text) {
+  const m = String(text || "").match(/[\p{L}\p{N}]/u);
+  return m ? m[0].toUpperCase() : "#";
 }
 
 function cardTitle(record) {
@@ -388,13 +410,17 @@ function renderGroup(group, marks, hide, label) {
   const records = group.records;
   const head = el("div", "card-head");
   const title = label || cardTitle(records[0]);
-  head.append(el("div", "card-title", title));
+  const heading = el("div", "card-heading");
+  heading.append(el("div", "card-title", title));
+  const where = records.length > 1 ? t("sources_n", { n: records.length }) : records[0].file;
+  if (where) heading.append(el("div", "card-sub", where));
+  head.append(el("div", "avatar", initialOf(title)), heading);
   const badges = el("div", "card-badges");
   if (current && current.hidden) badges.append(el("span", "badge muted", t("hidden_mark")));
   if (records.length > 1) badges.append(el("span", "badge vip", t("sources_n", { n: records.length })));
   head.append(badges);
   card.append(head);
-  const body = el("div", "card-body");
+  const body = el("div", "card-body fields");
   body.append(...fieldRows(records, marks, hide, records.length > 1));
   card.append(body);
   if (records.length === 1) {
@@ -463,14 +489,40 @@ function refreshTools() {
   );
 }
 
+function drawSourceChips() {
+  const counts = new Map();
+  for (const g of current.items) {
+    for (const name of new Set(g.records.map((r) => r.file).filter(Boolean))) {
+      counts.set(name, (counts.get(name) || 0) + 1);
+    }
+  }
+  const box = $("source-chips");
+  if (!current.pick) current.pick = new Set();
+  for (const name of [...current.pick]) if (!counts.has(name)) current.pick.delete(name);
+  box.hidden = counts.size < 2;
+  if (box.hidden) return;
+  const chips = [...counts].sort((a, b) => b[1] - a[1]).map(([name, n]) => {
+    const chip = button("", `pick-chip${current.pick.has(name) ? " on" : ""}`, () => {
+      if (current.pick.has(name)) current.pick.delete(name);
+      else current.pick.add(name);
+      drawResults();
+    });
+    chip.append(el("span", "pick-name", name), el("span", "pick-n", String(n)));
+    return chip;
+  });
+  box.replaceChildren(el("span", "muted-inline", t("in_sources")), ...chips);
+}
+
 function drawResults() {
-  const items = sortedItems();
+  drawSourceChips();
+  const pick = current.pick;
+  const items = sortedItems().filter((g) => !pick.size || g.records.some((r) => pick.has(r.file)));
   const hide = hiddenCols();
   $("results").replaceChildren(
     ...(items.length ? items.map((g) => renderGroup(g, current.marks, hide)) : [el("p", "empty", t("empty"))])
   );
   $("more").hidden = !current.more;
-  $("result-tools").hidden = !items.length;
+  $("result-tools").hidden = !current.items.length;
   $("result-count").textContent = t("found_count", { n: items.length });
   $("export").hidden = current.hidden;
 }
@@ -480,16 +532,85 @@ function showMessage(node) {
   $("results").replaceChildren(node);
   $("more").hidden = true;
   $("result-tools").hidden = true;
+  $("source-chips").hidden = true;
+}
+
+const scope = { all: [], picked: new Set() };
+
+function scopeValue() {
+  return scope.picked.size && scope.picked.size < scope.all.length ? [...scope.picked].join(",") : "";
+}
+
+function setScope(value) {
+  const ids = String(value || "").split(",").map(Number).filter((n) => scope.all.some((f) => f.id === n));
+  scope.picked = new Set(ids);
+  drawScope();
+}
+
+function drawScope() {
+  const total = scope.all.length;
+  const n = scope.picked.size;
+  $("scope-btn").textContent = n && n < total ? t("scope_n", { n, total }) : t("all_files");
+  const needle = $("scope-filter").value.trim().toLowerCase();
+  const rows = scope.all
+    .filter((f) => !needle || f.name.toLowerCase().includes(needle))
+    .map((f) => {
+      const label = el("label", "scope-item");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = scope.picked.has(f.id);
+      box.addEventListener("change", () => {
+        if (box.checked) scope.picked.add(f.id);
+        else scope.picked.delete(f.id);
+        $("scope-btn").textContent =
+          scope.picked.size && scope.picked.size < total ? t("scope_n", { n: scope.picked.size, total }) : t("all_files");
+      });
+      label.append(box, el("span", "scope-name", f.name), el("span", "scope-rows", Number(f.rows_count || 0).toLocaleString(locale())));
+      return label;
+    });
+  $("scope-list").replaceChildren(...(rows.length ? rows : [el("p", "empty", t("scope_empty"))]));
+}
+
+$("scope-btn").addEventListener("click", () => {
+  $("scope-pop").hidden = !$("scope-pop").hidden;
+  if (!$("scope-pop").hidden) $("scope-filter").focus();
+});
+$("scope-filter").addEventListener("input", drawScope);
+$("scope-all").addEventListener("click", () => {
+  scope.picked = new Set(scope.all.map((f) => f.id));
+  drawScope();
+});
+$("scope-none").addEventListener("click", () => {
+  scope.picked = new Set();
+  drawScope();
+});
+document.addEventListener("click", (e) => {
+  if (!$("scope").contains(e.target)) $("scope-pop").hidden = true;
+});
+
+async function loadRecent() {
+  const res = await api("/api/history");
+  if (!res.ok) return;
+  const seen = new Set();
+  const options = [];
+  for (const h of res.data) {
+    if (seen.has(h.query)) continue;
+    seen.add(h.query);
+    const option = document.createElement("option");
+    option.value = h.query;
+    options.push(option);
+    if (options.length >= 12) break;
+  }
+  $("recent-queries").replaceChildren(...options);
 }
 
 async function loadSources() {
   const res = await api("/api/sources");
   if (!res.ok) return;
-  const select = $("scope");
-  const value = select.value;
-  select.replaceChildren(new Option(t("all_files"), ""));
-  res.data.forEach((f) => select.append(new Option(f.name, String(f.id))));
-  select.value = [...select.options].some((o) => o.value === value) ? value : "";
+  scope.all = res.data;
+  scope.picked = new Set([...scope.picked].filter((id) => scope.all.some((f) => f.id === id)));
+  drawScope();
+  loadRecent();
 }
 
 async function runSearch(url, render) {
@@ -555,11 +676,21 @@ $("search-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const q = $("query").value.trim();
   if (!q) return;
-  startSearch(q, $("scope").value);
+  $("scope-pop").hidden = true;
+  startSearch(q, scopeValue());
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+  const tag = (document.activeElement && document.activeElement.tagName) || "";
+  if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || $("app").hidden) return;
+  e.preventDefault();
+  switchTab("search");
+  $("query").focus();
 });
 
 $("lucky").addEventListener("click", () => {
-  runSearch("/api/lucky", ({ item }) => {
+  runSearch(`/api/lucky?t=${Date.now()}`, ({ item }) => {
     current = { q: "", files: "", hidden: false, items: [], marks: [], more: false, offset: 0, seen: new Set() };
     const group = {
       id: item.id,
@@ -572,6 +703,7 @@ $("lucky").addEventListener("click", () => {
     $("results").replaceChildren(renderGroup(group, [], hiddenCols(), t("random_record")));
     $("more").hidden = true;
     $("result-tools").hidden = true;
+    $("source-chips").hidden = true;
   });
 });
 
@@ -630,7 +762,7 @@ $("bulk-run").addEventListener("click", async () => {
   if (!values.length) return;
   const res = await api("/api/search/bulk", {
     method: "POST",
-    json: { values, files: $("scope").value || null },
+    json: { values, files: scopeValue() || null },
   });
   if (!res.ok) {
     toast(detail(res));
@@ -733,9 +865,9 @@ async function loadHistory() {
       side.append(
         button(t("repeat"), "mini", () => {
           $("query").value = h.query;
-          $("scope").value = h.files.includes(",") ? "" : h.files;
+          setScope(h.files);
           switchTab("search");
-          startSearch(h.query, $("scope").value);
+          startSearch(h.query, scopeValue());
         })
       );
       li.append(info, side);
@@ -957,7 +1089,7 @@ function updateFileNode(node, f) {
   if (node.state !== state) {
     node.state = state;
     const parts = [];
-    if (f.status === "done" || f.status === "failed") parts.push(fileActions(node, f));
+    if (["done", "failed", "password"].includes(f.status)) parts.push(fileActions(node, f));
     node.actions = parts[0] || null;
     node.tail.replaceChildren(...parts, ...(node.errorEl ? [node.errorEl] : []));
   }

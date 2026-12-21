@@ -89,11 +89,22 @@
       <section data-tab="search" class="page">
         <form id="search-form" class="hero">
           <div class="hero-box">
-            <input type="search" id="query" data-i18n-ph="query" autocomplete="off" required>
+            <input type="search" id="query" data-i18n-ph="query" autocomplete="off" list="recent-queries" required>
+            <datalist id="recent-queries"></datalist>
             <button type="submit" data-i18n="find"></button>
           </div>
           <div class="hero-row">
-            <select id="scope"></select>
+            <div id="scope" class="scope">
+              <button type="button" id="scope-btn" class="ghost scope-btn" aria-haspopup="true"></button>
+              <div id="scope-pop" class="scope-pop" hidden>
+                <input type="search" id="scope-filter" data-i18n-ph="scope_filter" autocomplete="off">
+                <div class="scope-actions">
+                  <button type="button" id="scope-all" class="link" data-i18n="scope_all"></button>
+                  <button type="button" id="scope-none" class="link" data-i18n="scope_none"></button>
+                </div>
+                <div id="scope-list" class="scope-list"></div>
+              </div>
+            </div>
             <button type="button" id="lucky" class="ghost" data-i18n="lucky"></button>
             <button type="button" id="bulk-toggle" class="ghost" data-i18n="bulk_toggle"></button>
             <label id="hidden-box" class="check" hidden><input type="checkbox" id="show-hidden"> <span data-i18n="show_hidden"></span></label>
@@ -125,6 +136,7 @@
           <details id="cols"><summary data-i18n="fields"></summary><div id="cols-list"></div></details>
           <button type="button" id="export" class="link" data-i18n="csv"></button>
         </div>
+        <div id="source-chips" class="source-chips" hidden></div>
         <div id="results" class="results"></div>
         <div class="toolbar center"><button type="button" id="more" class="ghost" data-i18n="more" hidden></button></div>
       </section>
