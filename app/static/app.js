@@ -1089,7 +1089,7 @@ function updateFileNode(node, f) {
   if (node.state !== state) {
     node.state = state;
     const parts = [];
-    if (f.status === "done" || f.status === "failed") parts.push(fileActions(node, f));
+    if (["done", "failed", "password"].includes(f.status)) parts.push(fileActions(node, f));
     node.actions = parts[0] || null;
     node.tail.replaceChildren(...parts, ...(node.errorEl ? [node.errorEl] : []));
   }
