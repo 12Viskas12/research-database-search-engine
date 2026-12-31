@@ -1417,8 +1417,7 @@ html[data-theme="furry"] body {
   border: 1px solid var(--border);
 }
 
-.furry-art,
-.furry-corner {
+.furry-art {
   display: none;
 }
 
@@ -1455,39 +1454,52 @@ html[data-theme="furry"] .furry-art img:nth-child(2) {
   margin-top: 14px;
 }
 
-html[data-theme="furry"] .furry-corner {
+.furry-bg {
+  display: none;
+}
+
+html[data-theme="furry"] .furry-bg {
   display: block;
   position: fixed;
-  left: 14px;
   bottom: 0;
-  width: 150px;
-  height: 150px;
-  opacity: 0.95;
+  z-index: 0;
+  width: auto;
   pointer-events: none;
-  z-index: 5;
-  object-fit: cover;
-  object-position: top;
-  border-radius: 28px 28px 0 0;
-  transform: translateY(18%);
+  user-select: none;
 }
 
-html[data-theme="furry"] .furry-corner.right {
-  left: auto;
-  right: 14px;
+html[data-theme="furry"] .furry-bg.right {
+  right: 1.5vw;
+  height: min(94vh, 980px);
+  opacity: 0.22;
 }
 
-@media (max-width: 1250px) {
-  html[data-theme="furry"] .furry-corner {
-    width: 96px;
-    height: 96px;
-    border-radius: 20px 20px 0 0;
-    pointer-events: none;
-  }
+html[data-theme="furry"] .furry-bg.left {
+  left: 1vw;
+  height: min(62vh, 600px);
+  opacity: 0.2;
 }
 
-@media (max-width: 640px) {
-  html[data-theme="furry"] .furry-corner.right {
+html[data-theme="furry"] header,
+html[data-theme="furry"] main {
+  position: relative;
+  z-index: 1;
+}
+
+html[data-theme="furry"] :is(.panel, .auth-card, .hero, .card, .item, .file, .stat) {
+  background: color-mix(in srgb, var(--panel) 70%, transparent);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+@media (max-width: 1000px) {
+  html[data-theme="furry"] .furry-bg.left {
     display: none;
+  }
+
+  html[data-theme="furry"] .furry-bg.right {
+    height: 70vh;
+    opacity: 0.15;
   }
 }
 

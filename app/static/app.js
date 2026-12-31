@@ -2001,15 +2001,12 @@ async function loadFurryImages() {
     art.forEach((img, i) => {
       img.src = pool[i % pool.length];
     });
-    document.querySelectorAll(".furry-corner").forEach((img, i) => {
-      img.src = pool[(art.length + i) % pool.length];
-    });
   } catch {
     return;
   }
 }
 
-document.querySelectorAll(".furry-art img, .furry-corner").forEach((img) => {
+document.querySelectorAll(".furry-art img").forEach((img) => {
   const fallback = img.getAttribute("src");
   img.addEventListener("error", () => {
     if (img.getAttribute("src") !== fallback) img.src = fallback;
