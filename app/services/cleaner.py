@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import json
 import logging
 import re
 import unicodedata
@@ -21,14 +22,14 @@ NULL_LIKE = {
     "нет данных", "н/д", "нд", "пусто", "не указано", "?", "...",
 }
 
-_TAG_RE = re.compile(r"<[^>]+>")
+_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9:-]*(?:\s[^<>]*)?/?>|<!--.*?-->|<![A-Za-z][^>]*>", re.S)
 _WS_RE = re.compile(r"\s+")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
 
 
 @dataclass
 class CleanerConfig:
-    max_empty_ratio: float = 0.95
+    max_empty_ratio: float = 1.0
     drop_duplicates: bool = True
     strip_html: bool = True
     normalize_columns: bool = True
@@ -67,17 +68,33 @@ def _read_csv(path: Path, config: CleanerConfig) -> pd.DataFrame:
     raise ValueError(f"Не удалось прочитать CSV {path}: {last_err}")
 
 
+def _to_text(value):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            return None
+        if value.is_integer() and abs(value) < 1e16:
+            return str(int(value))
+        return str(value)
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("utf-8", errors="replace")
+    if isinstance(value, (list, tuple, set)):
+        items = [_to_text(v) for v in value]
+        if all(not isinstance(v, (dict, list, tuple, set)) for v in value):
+            return ", ".join(i for i in items if i and i.strip())
+        return json.dumps(list(value), ensure_ascii=False, default=str)
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False, default=str)
+    return str(value)
+
+
 def clean_text(value, config: CleanerConfig | None = None):
     config = config or CleanerConfig()
     if value is None:
         return None
-    if isinstance(value, str):
-        text = value
-    elif isinstance(value, float) and pd.isna(value):
-        return None
-    else:
-        text = str(value)
-    if not text or not text.strip():
+    text = _to_text(value)
+    if text is None or not text.strip():
         return None
     if len(text) > config.max_value_length * 4:
         text = text[: config.max_value_length * 4]
