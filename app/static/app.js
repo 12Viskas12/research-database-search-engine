@@ -301,12 +301,60 @@ async function copyText(text) {
   }
 }
 
+const ICONS = {
+  phone: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/>',
+  email: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
+  name: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  addr: '<path d="M12 21s7-6.2 7-11a7 7 0 0 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/>',
+  date: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+  id: '<circle cx="8" cy="12" r="4"/><path d="M12 12h9M18 12v4M15 12v3"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+  tag: '<path d="M4 4h8l8 8-8 8-8-8z"/><circle cx="8.5" cy="8.5" r="1"/>',
+};
+
+const KIND_ORDER = ["name", "phone", "email", "addr", "date", "id", "link", "tag"];
+const KEY_KINDS = [
+  ["email", /mail|пошт|почт/],
+  ["phone", /phone|tel|mobile|whatsapp|viber|тел|моб|телефон/],
+  ["link", /url|link|site|сайт|telegram|instagram|facebook|github|social|(^|_)(tg|vk)(_|$)/],
+  ["name", /name|піб|пиб|фио|фіо|імя|ім_я|имя|прізвище|фамил|surname|nick|login|user/],
+  ["addr", /addr|адрес|адреса|city|місто|город|street|вул|улиц|region|област|країна|страна|country|індекс|index/],
+  ["date", /date|дата|birth|народж|рожд|born|(^|_)(dob|др)(_|$)/],
+  ["id", /(^|_)(id|inn|іпн|інн|passport|паспорт|vin|snils|снилс|edrpou|єдрпоу|код|номер|number|iban|card)(_|$)/],
+];
+
+function kindOf(key, text) {
+  const value = String(text).trim();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value)) return "email";
+  if (/^https?:\/\//i.test(value)) return "link";
+  if (/^\+?[\d\s().-]{9,20}$/.test(value) && value.replace(/\D/g, "").length >= 9) return "phone";
+  if (/^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}$|^\d{4}-\d{2}-\d{2}/.test(value)) return "date";
+  const name = String(key).toLowerCase();
+  for (const [kind, re] of KEY_KINDS) if (re.test(name)) return kind;
+  return "tag";
+}
+
+function icon(kind) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "ico");
+  svg.setAttribute("aria-hidden", "true");
+  svg.innerHTML = ICONS[kind] || ICONS.tag;
+  return svg;
+}
+
+const FIELD_LIMIT = 9;
+
 function fieldRows(records, marks, hide, tagged) {
   const rows = [];
   for (const [key, values] of mergeFields(records)) {
     if (hide && hide.has(key)) continue;
-    const field = el("div", "field");
-    field.append(el("span", "field-key", key));
+    const first = values.values().next().value;
+    const kind = kindOf(key, first.text);
+    const field = el("div", `field kind-${kind}`);
+    const label = el("span", "field-key");
+    label.append(icon(kind), key);
+    field.append(label);
     const box = el("div", "field-vals");
     let long = false;
     for (const v of values.values()) {
@@ -320,9 +368,28 @@ function fieldRows(records, marks, hide, tagged) {
     }
     if (long) field.classList.add("wide");
     field.append(box);
-    rows.push(field);
+    rows.push({ field, kind, order: KIND_ORDER.indexOf(kind) });
   }
-  return rows;
+  return rows.sort((a, b) => a.order - b.order).map((r) => r.field);
+}
+
+function keyFacts(records, hide) {
+  const found = {};
+  for (const [key, values] of mergeFields(records)) {
+    if (hide && hide.has(key)) continue;
+    for (const v of values.values()) {
+      const kind = kindOf(key, v.text);
+      if ((kind === "phone" || kind === "email") && !found[kind]) found[kind] = v.text;
+    }
+  }
+  return Object.entries(found).map(([kind, text]) => {
+    const chip = el("button", `fact kind-${kind}`);
+    chip.type = "button";
+    chip.title = t("click_copy");
+    chip.append(icon(kind), text);
+    chip.addEventListener("click", () => copyText(text));
+    return chip;
+  });
 }
 
 function initialOf(text) {
@@ -420,8 +487,25 @@ function renderGroup(group, marks, hide, label) {
   if (records.length > 1) badges.append(el("span", "badge vip", t("sources_n", { n: records.length })));
   head.append(badges);
   card.append(head);
+  const facts = keyFacts(records, hide);
+  if (facts.length) {
+    const keys = el("div", "card-keys");
+    keys.append(...facts);
+    card.append(keys);
+  }
   const body = el("div", "card-body fields");
-  body.append(...fieldRows(records, marks, hide, records.length > 1));
+  const rows = fieldRows(records, marks, hide, records.length > 1);
+  body.append(...rows);
+  if (rows.length > FIELD_LIMIT) {
+    const extra = rows.slice(FIELD_LIMIT);
+    extra.forEach((row) => (row.hidden = true));
+    const more = button(t("show_more_fields", { n: extra.length }), "link more-fields", () => {
+      const open = extra[0].hidden;
+      extra.forEach((row) => (row.hidden = !open));
+      more.textContent = open ? t("show_less_fields") : t("show_more_fields", { n: extra.length });
+    });
+    body.append(more);
+  }
   card.append(body);
   if (records.length === 1) {
     const foot = el("div", "card-foot");

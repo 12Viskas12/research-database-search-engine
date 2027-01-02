@@ -1718,3 +1718,103 @@ html[data-theme="furry"] :is(.panel, .auth-card, .hero, .card, .item, .file, .st
 .results .card-foot {
   border-top: 1px dashed var(--border);
 }
+
+
+.field[hidden] {
+  display: none;
+}
+
+.ico {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.kind-phone {
+  --kind: var(--ok);
+}
+
+.kind-email {
+  --kind: #4c8dff;
+}
+
+.kind-name {
+  --kind: var(--accent);
+}
+
+.kind-addr {
+  --kind: var(--warn);
+}
+
+.kind-date {
+  --kind: var(--accent2, var(--accent));
+}
+
+.kind-id {
+  --kind: var(--danger);
+}
+
+.kind-link {
+  --kind: #9b6bff;
+}
+
+.kind-tag {
+  --kind: var(--muted);
+}
+
+.results .field {
+  border-left: 3px solid var(--kind, var(--border));
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.results .field:hover {
+  box-shadow: 0 6px 18px -12px var(--kind, var(--accent));
+}
+
+.results .field-key {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: color-mix(in srgb, var(--kind, var(--muted)) 70%, var(--muted));
+}
+
+.card-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fact {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  background: color-mix(in srgb, var(--kind) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--kind) 45%, transparent);
+  border-radius: 999px;
+  cursor: copy;
+  transition: background 0.15s, transform 0.15s;
+}
+
+.fact .ico {
+  color: var(--kind);
+}
+
+.fact:hover {
+  background: color-mix(in srgb, var(--kind) 22%, transparent);
+  transform: translateY(-1px);
+}
+
+.more-fields {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
